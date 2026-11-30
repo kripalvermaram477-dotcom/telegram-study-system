@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Telegram 2-Bot System Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --card-bg: #151d30;
+      --card-border: #232f48;
+      --accent: #38bdf8;
+      --accent-glow: rgba(56, 189, 248, 0.2);
+      --success: #10b981;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    .container {
+      max-width: 680px;
+      margin: 0 auto;
+    }
+
+    /* Header */
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 0 20px 0;
+      border-bottom: 1px solid var(--card-border);
+      margin-bottom: 20px;
+    }
+    .title-group h1 {
+      font-size: 1.3rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: #fff;
+    }
+    .title-group p {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 9999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      background: rgba(16, 185, 129, 0.15);
+      color: var(--success);
+      border: 1px solid rgba(16, 185, 129, 0.3);
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--success);
+      box-shadow: 0 0 8px var(--success);
+      animation: pulse 2s infinite;
+    }
+    .status-badge.offline {
+      background: rgba(239, 68, 68, 0.15);
+      color: var(--danger);
+      border-color: rgba(239, 68, 68, 0.3);
+    }
+    .status-badge.offline .status-dot {
+      background: var(--danger);
+      box-shadow: 0 0 8px var(--danger);
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.5; transform: scale(0.9); }
+    }
+
+    /* Cards */
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: 14px;
+      padding: 16px;
+      margin-bottom: 16px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
+    }
+    .card-title {
+      font-size: 0.85rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Backend Connection Box */
+    .input-group {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .input-row {
+      display: flex;
+      gap: 8px;
+    }
+    input[type="text"] {
+      flex: 1;
+      background: #0d1322;
+      border: 1px solid var(--card-border);
+      color: #fff;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+    input[type="text"]:focus {
+      border-color: var(--accent);
+    }
+
+    /* Buttons */
+    button, .btn-link {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 0.85rem;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      text-decoration: none;
+      transition: all 0.2s;
+    }
+    .btn-primary {
+      background: #2563eb;
+      color: #fff;
+    }
+    .btn-primary:hover { background: #1d4ed8; }
+    .btn-success {
+      background: #059669;
+      color: #fff;
+      width: 100%;
+      padding: 12px;
+      font-size: 0.95rem;
+    }
+    .btn-success:hover { background: #047857; }
+    .btn-secondary {
+      background: #1e293b;
+      color: var(--text);
+      border: 1px solid var(--card-border);
+    }
+    .btn-secondary:hover { background: #334155; }
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.2);
+      color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.4);
+    }
+
+    /* Stats Grid */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+    .stat-item {
+      background: #0e1526;
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+    }
+    .stat-label {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+    .stat-val {
+      font-size: 1.4rem;
+      font-weight: 800;
+      color: #fff;
+    }
+    .stat-val.blue { color: var(--accent); }
+    .stat-val.green { color: var(--success); }
+    .stat-val.amber { color: var(--warning); }
+
+    /* Bot Links */
+    .bot-links {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .bot-card {
+      background: #0e1526;
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 12px;
+      text-decoration: none;
+      color: inherit;
+      display: block;
+      transition: transform 0.2s, border-color 0.2s;
+    }
+    .bot-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--accent);
+    }
+    .bot-card-title {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 2px;
+    }
+    .bot-card-handle {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+    }
+
+    /* Logs Output */
+    pre {
+      background: #090d16;
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.75rem;
+      color: #93c5fd;
+      overflow-x: auto;
+      max-height: 180px;
+    }
+
+    /* Notification Banner */
+    #banner {
+      display: none;
+      padding: 12px;
+      border-radius: 8px;
+      margin-bottom: 16px;
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+    #banner.success { background: rgba(16, 185, 129, 0.2); border: 1px solid var(--success); color: #6ee7b7; display: block; }
+    #banner.error { background: rgba(239, 68, 68, 0.2); border: 1px solid var(--danger); color: #fca5a5; display: block; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- Header -->
+    <div class="header">
+      <div class="title-group">
+        <h1>Study & Uploader System</h1>
+        <p>24/7 Educational Bot Management Portal</p>
+      </div>
+      <div id="statusBadge" class="status-badge offline">
+        <span class="status-dot"></span>
+        <span id="statusText">Checking...</span>
+      </div>
+    </div>
+
+    <!-- Notification Banner -->
+    <div id="banner"></div>
+
+    <!-- Backend Connection Card -->
+    <div class="card">
+      <div class="card-title">
+        <span>🔗 24/7 Bot Backend URL</span>
+        <span style="font-size: 0.7rem; color: var(--accent); cursor: pointer;" onclick="loadStats()">🔄 Refresh</span>
+      </div>
+      <div class="input-group">
+        <div class="input-row">
+          <input type="text" id="workerUrl" placeholder="https://telegram-study-system.your-name.workers.dev" />
+          <button class="btn-primary" onclick="saveAndConnect()">Save</button>
+        </div>
+        <p style="font-size: 0.75rem; color: var(--text-muted);">
+          Deploy <code>worker.js</code> to Cloudflare Workers, then paste your worker URL above.
+        </p>
+      </div>
+    </div>
+
+    <!-- 1-Tap Webhook Activation -->
+    <div class="card">
+      <div class="card-title">⚡ 1-Tap Telegram Activation</div>
+      <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 12px;">
+        Register Telegram Webhooks with a single tap. Once registered, both bots will listen 24/7 without terminal commands.
+      </p>
+      <button class="btn-success" id="webhookBtn" onclick="registerWebhooks()">
+        🚀 Register Telegram Webhooks (Activate 24/7)
+      </button>
+    </div>
+
+    <!-- Inventory Stock -->
+    <div class="card">
+      <div class="card-title">
+        <span>📦 Materials Stock Inventory</span>
+        <span style="font-size: 0.75rem; font-weight: normal; color: #a5b4fc;">Live from Storage Channel</span>
+      </div>
+      <div class="stats-grid">
+        <div class="stat-item">
+          <span class="stat-label">🎬 Long Lectures [3 🎫]</span>
+          <span class="stat-val blue" id="stockLong">--</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">⚡ Short Classes [2 🎫]</span>
+          <span class="stat-val amber" id="stockShort">--</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">🖼️ Image Diagrams [1 🎫]</span>
+          <span class="stat-val green" id="stockImages">--</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">📁 Total Stock Items</span>
+          <span class="stat-val" id="stockTotal">--</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Student & Bot Metrics -->
+    <div class="card">
+      <div class="card-title">👥 Student & Engagement Metrics</div>
+      <div class="stats-grid">
+        <div class="stat-item">
+          <span class="stat-label">👤 Registered Students</span>
+          <span class="stat-val" id="totalUsers">--</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">🎫 Tickets in Circulation</span>
+          <span class="stat-val amber" id="totalTickets">--</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">🎓 Lectures Delivered</span>
+          <span class="stat-val green" id="totalDeliveries">--</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">🤝 Successful Referrals</span>
+          <span class="stat-val blue" id="totalReferrals">--</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Direct Telegram Links -->
+    <div class="card">
+      <div class="card-title">🤖 Active Bots</div>
+      <div class="bot-links">
+        <a href="https://t.me/EducatePeoples767_bot" target="_blank" class="bot-card">
+          <div class="bot-card-title">🎓 Main Study Bot</div>
+          <div class="bot-card-handle">@EducatePeoples767_bot</div>
+        </a>
+        <a href="https://t.me/UploadVideo82o8_bot" target="_blank" class="bot-card">
+          <div class="bot-card-title">⚡ Admin Uploader Bot</div>
+          <div class="bot-card-handle">@UploadVideo82o8_bot</div>
+        </a>
+      </div>
+    </div>
+
+    <!-- Diagnostics / Logs Card -->
+    <div class="card">
+      <div class="card-title">
+        <span>📋 Diagnostics & Telegram Responses</span>
+        <span style="font-size: 0.7rem; color: var(--danger); cursor: pointer;" onclick="deleteWebhooks()">🧹 Reset Webhooks</span>
+      </div>
+      <pre id="logOutput">// Ready. Click "Save" or "Register Telegram Webhooks" to view live responses.</pre>
+    </div>
+  </div>
+
+  <script>
+    const DEFAULT_WORKER_KEY = 'telegram_study_worker_url';
+    const input = document.getElementById('workerUrl');
+    const badge = document.getElementById('statusBadge');
+    const statusText = document.getElementById('statusText');
+    const banner = document.getElementById('banner');
+    const logOutput = document.getElementById('logOutput');
+
+    function showBanner(msg, type = 'success') {
+      banner.className = type;
+      banner.innerHTML = msg;
+      banner.style.display = 'block';
+      setTimeout(() => { banner.style.display = 'none'; }, 6000);
+    }
+
+    function setLog(data) {
+      if (typeof data === 'object') {
+        logOutput.textContent = JSON.stringify(data, null, 2);
+      } else {
+        logOutput.textContent = String(data);
+      }
+    }
+
+    function getWorkerUrl() {
+      let url = (input.value || '').trim();
+      if (!url) return '';
+      if (!url.startsWith('http://') && !url.startsWith('https://')) {
+        url = 'https://' + url;
+      }
+      return url.replace(/\/+$/, '');
+    }
+
+    async function loadStats() {
+      const url = getWorkerUrl();
+      if (!url) {
+        badge.className = 'status-badge offline';
+        statusText.textContent = 'No URL set';
+        return;
+      }
+
+      statusText.textContent = 'Connecting...';
+
+      try {
+        const res = await fetch(`${url}/api/stats`, { method: 'GET', mode: 'cors' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        badge.className = 'status-badge';
+        statusText.textContent = 'Online 24/7';
+
+        const s = data.stats?.stock || {};
+        document.getElementById('stockLong').textContent = s.long ?? 0;
+        document.getElementById('stockShort').textContent = s.short ?? 0;
+        document.getElementById('stockImages').textContent = s.images ?? 0;
+        document.getElementById('stockTotal').textContent = s.total ?? 0;
+
+        document.getElementById('totalUsers').textContent = data.stats?.totalUsers ?? 0;
+        document.getElementById('totalTickets').textContent = data.stats?.totalTicketsInCirculation ?? 0;
+        document.getElementById('totalDeliveries').textContent = data.stats?.totalDeliveries ?? 0;
+        document.getElementById('totalReferrals').textContent = data.stats?.totalReferrals ?? 0;
+
+        setLog(data);
+      } catch (err) {
+        badge.className = 'status-badge offline';
+        statusText.textContent = 'Offline / Blocked';
+        setLog({
+          error: err.message,
+          hint: 'Verify the Worker URL is correct and deployed on Cloudflare Workers.'
+        });
+      }
+    }
+
+    function saveAndConnect() {
+      const url = getWorkerUrl();
+      if (url) {
+        localStorage.setItem(DEFAULT_WORKER_KEY, url);
+        input.value = url;
+        showBanner(`Saved Backend URL: <b>${url}</b>`);
+        loadStats();
+      }
+    }
+
+    async function registerWebhooks() {
+      const url = getWorkerUrl();
+      if (!url) {
+        alert('Please enter and save your Cloudflare Worker URL first.');
+        return;
+      }
+
+      const btn = document.getElementById('webhookBtn');
+      btn.disabled = true;
+      btn.textContent = '⏳ Registering Telegram Webhooks...';
+
+      try {
+        const res = await fetch(`${url}/api/setup-webhooks`, { method: 'POST', mode: 'cors' });
+        const data = await res.json();
+        setLog(data);
+
+        if (data.success) {
+          showBanner('🎉 Both Telegram Webhooks registered successfully! Bots are now live 24/7.');
+          badge.className = 'status-badge';
+          statusText.textContent = 'Online 24/7';
+        } else {
+          showBanner(`❌ Webhook Error: ${data.error || 'Check response below'}`, 'error');
+        }
+      } catch (err) {
+        showBanner(`❌ Connection Failed: ${err.message}`, 'error');
+        setLog({ error: err.message });
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🚀 Register Telegram Webhooks (Activate 24/7)';
+        loadStats();
+      }
+    }
+
+    async function deleteWebhooks() {
+      const url = getWorkerUrl();
+      if (!url) return;
+      if (!confirm('Reset webhooks on Telegram? Use this only if you want to switch back to local terminal polling.')) return;
+
+      try {
+        const res = await fetch(`${url}/api/delete-webhooks`, { method: 'POST', mode: 'cors' });
+        const data = await res.json();
+        setLog(data);
+        showBanner('🧹 Webhooks cleared from Telegram.');
+      } catch (err) {
+        showBanner(`Error: ${err.message}`, 'error');
+      }
+    }
+
+    // Auto-load on startup
+    window.addEventListener('DOMContentLoaded', () => {
+      const saved = localStorage.getItem(DEFAULT_WORKER_KEY);
+      if (saved) {
+        input.value = saved;
+        loadStats();
+      }
+    });
+  </script>
+</body>
+</html>

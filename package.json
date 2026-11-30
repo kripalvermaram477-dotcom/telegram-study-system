@@ -1,0 +1,17 @@
+{
+  "name": "telegram-study-system",
+  "version": "1.0.0",
+  "description": "Production-ready 2-Bot Telegram Study & Uploader System",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "admin": "node bots/uploaderBot.js",
+    "main": "node bots/mainBot.js"
+  },
+  "dependencies": {
+    "telegraf": "^4.16.3"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
