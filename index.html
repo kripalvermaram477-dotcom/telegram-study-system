@@ -284,7 +284,7 @@
       </div>
       <div class="input-group">
         <div class="input-row">
-          <input type="text" id="workerUrl" placeholder="https://telegram-study-system.your-name.workers.dev" />
+          <input type="text" id="workerUrl" value="https://telegram-study-system.kripalvermaram477.workers.dev" placeholder="https://telegram-study-system.kripalvermaram477.workers.dev" />
           <button class="btn-primary" onclick="saveAndConnect()">Save</button>
         </div>
         <p style="font-size: 0.75rem; color: var(--text-muted);">
@@ -513,8 +513,10 @@
       const saved = localStorage.getItem(DEFAULT_WORKER_KEY);
       if (saved) {
         input.value = saved;
-        loadStats();
+      } else {
+        input.value = 'https://telegram-study-system.kripalvermaram477.workers.dev';
       }
+      loadStats();
     });
   </script>
 </body>
