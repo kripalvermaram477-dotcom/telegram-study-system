@@ -676,12 +676,73 @@ async function handleMainBotUpdate(update, storage) {
     return;
   }
 
-  // 2. Private Chat Message / Callback Handling
+  // 2. Strict Group vs. Private DM Gate
   const message = update.message;
   const callbackQuery = update.callback_query;
 
+  // Check if message is inside a group or supergroup
+  const chatType = message?.chat?.type;
+  if (chatType === 'group' || chatType === 'supergroup') {
+    // MUST NEVER post unsolicited messages or respond to normal group messages/clicks
+    const text = message.text || message.caption || '';
+    const entities = message.entities || message.caption_entities || [];
+
+    // Check if explicitly mentioned:
+    // (a) entity of type 'mention' pointing to @EducatePeoples767_bot
+    // (b) text or caption contains '@educatepeoples767_bot'
+    let isMentioned = /@educatepeoples767_bot\b/i.test(text);
+    if (!isMentioned && Array.isArray(entities)) {
+      for (const ent of entities) {
+        if (ent.type === 'mention') {
+          const mentionText = text.substring(ent.offset, ent.offset + ent.length);
+          if (/@educatepeoples767_bot\b/i.test(mentionText)) {
+            isMentioned = true;
+            break;
+          }
+        }
+      }
+    }
+
+    // If mentioned, reply ONLY with a compact message directing user to private chat
+    if (isMentioned) {
+      try {
+        await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
+          chat_id: message.chat.id,
+          reply_to_message_id: message.message_id,
+          text: `👋 <b>Tap below to open my private chat for study videos, lectures & tickets!</b>`,
+          parse_mode: 'HTML',
+          reply_markup: {
+            inline_keyboard: [
+              [{ text: '🚀 Open Private Chat', url: 'https://t.me/EducatePeoples767_bot?start=group' }]
+            ]
+          }
+        });
+      } catch (err) {
+        console.error('Group mention reply notice:', err.message);
+      }
+    }
+
+    // Completely ignore and silence all other group messages, commands, or buttons
+    return;
+  }
+
+  // 3. Strictly Private DM Only: Commands, Menus, Gate, & Media Delivery
   const from = message?.from || callbackQuery?.from;
   if (!from) return;
+
+  const targetChatType = message?.chat?.type || callbackQuery?.message?.chat?.type;
+  if (targetChatType && targetChatType !== 'private') {
+    if (callbackQuery) {
+      try {
+        await tgCall(CONFIG.MAIN_BOT_TOKEN, 'answerCallbackQuery', {
+          callback_query_id: callbackQuery.id,
+          text: '⚠️ Please open bot private chat: @EducatePeoples767_bot',
+          show_alert: true
+        });
+      } catch (_) {}
+    }
+    return;
+  }
 
   const userId = from.id;
   const chatId = message?.chat?.id || callbackQuery?.message?.chat?.id;

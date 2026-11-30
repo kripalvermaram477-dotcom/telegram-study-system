@@ -853,9 +853,61 @@ function createProfileInlineKeyboard() {
   ]);
 }
 
+// Group & Mention Filter Middleware (Strict Group vs Private DM Isolation)
+mainBot.use(async (ctx, next) => {
+  const chatType = ctx.chat?.type;
+  if (chatType === 'group' || chatType === 'supergroup') {
+    const msg = ctx.message;
+    if (!msg) return; // Non-message updates like new_chat_members are handled separately
+
+    const text = msg.text || msg.caption || '';
+    const entities = msg.entities || msg.caption_entities || [];
+
+    let isMentioned = /@educatepeoples767_bot\b/i.test(text);
+    if (!isMentioned && Array.isArray(entities)) {
+      for (const ent of entities) {
+        if (ent.type === 'mention') {
+          const mentionText = text.substring(ent.offset, ent.offset + ent.length);
+          if (/@educatepeoples767_bot\b/i.test(mentionText)) {
+            isMentioned = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (isMentioned) {
+      try {
+        await ctx.reply(
+          `👋 <b>Tap below to open my private chat for study videos, lectures & tickets!</b>`,
+          {
+            parse_mode: 'HTML',
+            reply_to_message_id: msg.message_id,
+            ...Markup.inlineKeyboard([
+              [Markup.button.url('🚀 Open Private Chat', 'https://t.me/EducatePeoples767_bot?start=group')]
+            ])
+          }
+        );
+      } catch (_) {}
+    }
+
+    // Completely silence all other group chatter, buttons, and commands
+    return;
+  }
+
+  if (chatType && chatType !== 'private') {
+    if (ctx.callbackQuery) {
+      await ctx.answerCbQuery('⚠️ Please open bot private chat: @EducatePeoples767_bot', { show_alert: true });
+    }
+    return;
+  }
+
+  return next();
+});
+
 // Gate Check Middleware
 mainBot.use(async (ctx, next) => {
-  if (ctx.chat?.type !== 'private') return next();
+  if (ctx.chat?.type !== 'private') return;
   const userId = ctx.from?.id;
   if (!userId) return next();
 
