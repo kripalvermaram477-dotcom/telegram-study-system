@@ -75,6 +75,24 @@ const INITIAL_MATERIALS = [
 // 3. TELEGRAM BOT API CLIENT
 // ============================================================================
 async function tgCall(token, method, payload = {}) {
+  // Global Safety Guard: NEVER allow reply_markup with custom keyboard in groups or channels
+  if (payload && payload.reply_markup && payload.reply_markup.keyboard) {
+    const cid = String(payload.chat_id || '');
+    if (cid.startsWith('-')) {
+      console.warn(`[SAFETY] Prevented sending reply_keyboard to group/channel ${cid}. Stripping keyboard.`);
+      payload.reply_markup = { remove_keyboard: true };
+    }
+  }
+
+  // Global Safety Guard: NEVER allow copyMessage of lectures/materials to groups or channels
+  if (method === 'copyMessage') {
+    const cid = String(payload.chat_id || '');
+    if (cid.startsWith('-') && String(cid) !== String(CONFIG.STORAGE_CHANNEL_ID)) {
+      console.warn(`[SAFETY] Prevented sending copyMessage to group/channel ${cid}.`);
+      throw new Error('Forbidden: Cannot copy media messages to groups or supergroups.');
+    }
+  }
+
   const url = `https://api.telegram.org/bot${token}/${method}`;
   const response = await fetch(url, {
     method: 'POST',
@@ -519,7 +537,11 @@ async function ensureUserReferralLink(storage, user) {
 }
 
 // Random Material Delivery Execution
-async function deliverMaterial(storage, chatId, userId, category, username, firstName) {
+async function deliverMaterial(storage, targetChatId, userId, category, username, firstName) {
+  // CRITICAL: Ensure destination is strictly the user's private DM (userId), NEVER a group or channel!
+  const chatId = (typeof targetChatId === 'string' && targetChatId.startsWith('-')) || (typeof targetChatId === 'number' && targetChatId < 0)
+    ? userId
+    : (targetChatId || userId);
   const cost = CONFIG.TICKET_COSTS[category];
   const user = await storage.ensureUser(userId, username, firstName);
 
@@ -680,16 +702,48 @@ async function handleMainBotUpdate(update, storage) {
   const message = update.message;
   const callbackQuery = update.callback_query;
 
-  // Check if message is inside a group or supergroup
+  // Check if message is inside a group, supergroup, or channel
   const chatType = message?.chat?.type;
-  if (chatType === 'group' || chatType === 'supergroup') {
-    // MUST NEVER post unsolicited messages or respond to normal group messages/clicks
-    const text = message.text || message.caption || '';
+  if (chatType === 'group' || chatType === 'supergroup' || chatType === 'channel') {
+    const text = (message.text || message.caption || '').trim();
     const entities = message.entities || message.caption_entities || [];
 
-    // Check if explicitly mentioned:
-    // (a) entity of type 'mention' pointing to @EducatePeoples767_bot
-    // (b) text or caption contains '@educatepeoples767_bot'
+    // Rule 1: Stuck Reply Keyboard Button Pressed in Group
+    // If a member clicks one of the old stuck keyboard buttons or lecture commands in a group:
+    // Do NOT send any video/profile in the group—instead send a single reply with:
+    // reply_markup: { remove_keyboard: true } and an inline URL button to open private chat.
+    const isStuckButton =
+      /^(?:🎬\s*)?long\s*lectures/i.test(text) ||
+      /^(?:⚡\s*)?short\s*classes/i.test(text) ||
+      /^(?:🖼️\s*)?image\s*diagrams?/i.test(text) ||
+      /^(?:🟢\s*)?student\s*profile/i.test(text) ||
+      /^(?:🎁\s*)?daily\s*free\s*ticket/i.test(text) ||
+      /^\/(?:long|short|images|profile|daily|referral)\b/i.test(text);
+
+    if (isStuckButton) {
+      try {
+        await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
+          chat_id: message.chat.id,
+          reply_to_message_id: message.message_id,
+          text:
+            `👋 Hi! Tap the button below to open my private chat for lectures, videos & your student profile:\n\n` +
+            `👉 <a href="https://t.me/EducatePeoples767_bot?start=group"><b>🎓 Open Educate Bot (Private Chat)</b></a>`,
+          parse_mode: 'HTML',
+          reply_markup: {
+            remove_keyboard: true,
+            inline_keyboard: [
+              [{ text: '🎓 Open Educate Bot (Private Chat)', url: 'https://t.me/EducatePeoples767_bot?start=group' }]
+            ]
+          }
+        });
+      } catch (err) {
+        console.error('Error replying to stuck button in group:', err.message);
+      }
+      return;
+    }
+
+    // Rule 2: Explicit Mention Check
+    // ONLY when a group message or caption explicitly mentions @EducatePeoples767_bot
     let isMentioned = /@educatepeoples767_bot\b/i.test(text);
     if (!isMentioned && Array.isArray(entities)) {
       for (const ent of entities) {
@@ -703,49 +757,38 @@ async function handleMainBotUpdate(update, storage) {
       }
     }
 
-    // If mentioned, reply ONLY with a compact message directing user to private chat
     if (isMentioned) {
       try {
         await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
           chat_id: message.chat.id,
           reply_to_message_id: message.message_id,
-          text: `👋 <b>Tap below to open my private chat for study videos, lectures & tickets!</b>`,
-          parse_mode: 'HTML',
+          text: '👋 Hi! Tap the button below to open my private chat for lectures, videos & your student profile:',
           reply_markup: {
             inline_keyboard: [
-              [{ text: '🚀 Open Private Chat', url: 'https://t.me/EducatePeoples767_bot?start=group' }]
+              [{ text: '🎓 Open Educate Bot (Private Chat)', url: 'https://t.me/EducatePeoples767_bot?start=group' }]
             ]
           }
         });
       } catch (err) {
         console.error('Group mention reply notice:', err.message);
       }
+      return;
     }
 
-    // Completely ignore and silence all other group messages, commands, or buttons
+    // Completely ignore and silence all other normal messages, joins, or button presses in groups
     return;
   }
 
-  // 3. Strictly Private DM Only: Commands, Menus, Gate, & Media Delivery
+  // 3. User Extraction & Private DM Destination
   const from = message?.from || callbackQuery?.from;
   if (!from) return;
 
-  const targetChatType = message?.chat?.type || callbackQuery?.message?.chat?.type;
-  if (targetChatType && targetChatType !== 'private') {
-    if (callbackQuery) {
-      try {
-        await tgCall(CONFIG.MAIN_BOT_TOKEN, 'answerCallbackQuery', {
-          callback_query_id: callbackQuery.id,
-          text: '⚠️ Please open bot private chat: @EducatePeoples767_bot',
-          show_alert: true
-        });
-      } catch (_) {}
-    }
-    return;
-  }
+  const userId = from.id; // Strictly the user's private ID
+  const isPrivateChat = (message?.chat?.type === 'private') || (callbackQuery?.message?.chat?.type === 'private');
 
-  const userId = from.id;
-  const chatId = message?.chat?.id || callbackQuery?.message?.chat?.id;
+  // Rule 3: Callback Queries clicked from groups must NEVER send messages/keyboards to the group.
+  // Everything must be routed strictly to the user's private DM (userId)!
+  const targetChatId = userId;
 
   // Gate Check Bypass for Verification Action
   if (callbackQuery?.data === 'verify_force_join') {
@@ -757,16 +800,29 @@ async function handleMainBotUpdate(update, storage) {
         show_alert: true
       });
       const ui = getForceJoinUI(gate.missingGroups);
-      try {
-        await tgCall(CONFIG.MAIN_BOT_TOKEN, 'editMessageText', {
-          chat_id: chatId,
-          message_id: callbackQuery.message.message_id,
-          text: ui.text,
-          parse_mode: 'HTML',
-          disable_web_page_preview: true,
-          reply_markup: ui.reply_markup
-        });
-      } catch (_) {}
+      if (isPrivateChat) {
+        try {
+          await tgCall(CONFIG.MAIN_BOT_TOKEN, 'editMessageText', {
+            chat_id: targetChatId,
+            message_id: callbackQuery.message.message_id,
+            text: ui.text,
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
+            reply_markup: ui.reply_markup
+          });
+        } catch (_) {}
+      } else {
+        // Callback clicked in a group: send gate UI to user's private DM, never to the group!
+        try {
+          await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
+            chat_id: targetChatId,
+            text: ui.text,
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
+            reply_markup: ui.reply_markup
+          });
+        } catch (_) {}
+      }
       return;
     }
 
@@ -778,15 +834,18 @@ async function handleMainBotUpdate(update, storage) {
     const user = await storage.ensureUser(userId, from.username || '', from.first_name || '');
     await ensureUserReferralLink(storage, user);
 
-    try {
-      await tgCall(CONFIG.MAIN_BOT_TOKEN, 'deleteMessage', {
-        chat_id: chatId,
-        message_id: callbackQuery.message.message_id
-      });
-    } catch (_) {}
+    if (isPrivateChat) {
+      try {
+        await tgCall(CONFIG.MAIN_BOT_TOKEN, 'deleteMessage', {
+          chat_id: targetChatId,
+          message_id: callbackQuery.message.message_id
+        });
+      } catch (_) {}
+    }
 
+    // Strictly send Verification Confirmed! & MAIN_KEYBOARD to user's private DM (userId)
     await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
-      chat_id: chatId,
+      chat_id: targetChatId,
       text:
         `🎉 <b>Verification Confirmed!</b>\n\n` +
         `You are now a verified member of all required study groups.\n` +
@@ -797,7 +856,7 @@ async function handleMainBotUpdate(update, storage) {
 
     const profile = await storage.getUserProfile(userId);
     await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
-      chat_id: chatId,
+      chat_id: targetChatId,
       text: renderProfileMessage(profile),
       parse_mode: 'HTML',
       reply_markup: PROFILE_INLINE_KEYBOARD
@@ -817,7 +876,7 @@ async function handleMainBotUpdate(update, storage) {
       });
     }
     await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
-      chat_id: chatId,
+      chat_id: targetChatId,
       text: ui.text,
       parse_mode: 'HTML',
       disable_web_page_preview: true,
@@ -836,15 +895,26 @@ async function handleMainBotUpdate(update, storage) {
         callback_query_id: callbackQuery.id,
         text: '🔄 Profile updated'
       });
-      try {
-        await tgCall(CONFIG.MAIN_BOT_TOKEN, 'editMessageText', {
-          chat_id: chatId,
-          message_id: callbackQuery.message.message_id,
-          text: renderProfileMessage(profile),
-          parse_mode: 'HTML',
-          reply_markup: PROFILE_INLINE_KEYBOARD
-        });
-      } catch (_) {}
+      if (isPrivateChat) {
+        try {
+          await tgCall(CONFIG.MAIN_BOT_TOKEN, 'editMessageText', {
+            chat_id: targetChatId,
+            message_id: callbackQuery.message.message_id,
+            text: renderProfileMessage(profile),
+            parse_mode: 'HTML',
+            reply_markup: PROFILE_INLINE_KEYBOARD
+          });
+        } catch (_) {}
+      } else {
+        try {
+          await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
+            chat_id: targetChatId,
+            text: renderProfileMessage(profile),
+            parse_mode: 'HTML',
+            reply_markup: PROFILE_INLINE_KEYBOARD
+          });
+        } catch (_) {}
+      }
       return;
     }
 
@@ -858,7 +928,7 @@ async function handleMainBotUpdate(update, storage) {
           show_alert: true
         });
         await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
-          chat_id: chatId,
+          chat_id: targetChatId,
           text:
             `⏳ <b>Daily Free Ticket Cooldown Active</b>\n\n` +
             `You have already claimed your free ticket for today.\n` +
@@ -875,7 +945,7 @@ async function handleMainBotUpdate(update, storage) {
       });
 
       await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
-        chat_id: chatId,
+        chat_id: targetChatId,
         text:
           `🎁 <b>Daily Free Ticket Claimed Successfully!</b>\n\n` +
           `+1 🎫 has been added to your lecture balance.\n` +
@@ -885,15 +955,26 @@ async function handleMainBotUpdate(update, storage) {
       });
 
       const profile = await storage.getUserProfile(userId);
-      try {
-        await tgCall(CONFIG.MAIN_BOT_TOKEN, 'editMessageText', {
-          chat_id: chatId,
-          message_id: callbackQuery.message.message_id,
-          text: renderProfileMessage(profile),
-          parse_mode: 'HTML',
-          reply_markup: PROFILE_INLINE_KEYBOARD
-        });
-      } catch (_) {}
+      if (isPrivateChat) {
+        try {
+          await tgCall(CONFIG.MAIN_BOT_TOKEN, 'editMessageText', {
+            chat_id: targetChatId,
+            message_id: callbackQuery.message.message_id,
+            text: renderProfileMessage(profile),
+            parse_mode: 'HTML',
+            reply_markup: PROFILE_INLINE_KEYBOARD
+          });
+        } catch (_) {}
+      } else {
+        try {
+          await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
+            chat_id: targetChatId,
+            text: renderProfileMessage(profile),
+            parse_mode: 'HTML',
+            reply_markup: PROFILE_INLINE_KEYBOARD
+          });
+        } catch (_) {}
+      }
       return;
     }
 
@@ -920,7 +1001,7 @@ async function handleMainBotUpdate(update, storage) {
         : undefined;
 
       await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
-        chat_id: chatId,
+        chat_id: targetChatId,
         text: shareText,
         parse_mode: 'HTML',
         disable_web_page_preview: true,
@@ -930,7 +1011,7 @@ async function handleMainBotUpdate(update, storage) {
     }
   }
 
-  // Handle Text Commands & Keyboard Buttons
+  // Handle Text Commands & Keyboard Buttons (Strictly in Private DM)
   const text = (message?.text || '').trim();
 
   if (text.startsWith('/start')) {
@@ -938,7 +1019,7 @@ async function handleMainBotUpdate(update, storage) {
     await ensureUserReferralLink(storage, user);
 
     await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
-      chat_id: chatId,
+      chat_id: targetChatId,
       text:
         `🎓 <b>Welcome to the Study Lecture Portal, ${escapeHtml(from.first_name)}!</b>\n\n` +
         `🎁 <b>Welcome Bonus:</b> <b>3 Tickets [ 3 🎫 ]</b> credited to your account!\n\n` +
@@ -957,7 +1038,7 @@ async function handleMainBotUpdate(update, storage) {
 
     const profile = await storage.getUserProfile(userId);
     await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
-      chat_id: chatId,
+      chat_id: targetChatId,
       text: renderProfileMessage(profile),
       parse_mode: 'HTML',
       reply_markup: PROFILE_INLINE_KEYBOARD
@@ -966,11 +1047,11 @@ async function handleMainBotUpdate(update, storage) {
   }
 
   // Student Profile
-  if (/student\s*profile/i.test(text) || text === '/profile') {
+  if (/^(?:🟢\s*)?student\s*profile/i.test(text) || text === '/profile') {
     await storage.ensureUser(userId, from.username || '', from.first_name || '');
     const profile = await storage.getUserProfile(userId);
     await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
-      chat_id: chatId,
+      chat_id: targetChatId,
       text: renderProfileMessage(profile),
       parse_mode: 'HTML',
       reply_markup: PROFILE_INLINE_KEYBOARD
@@ -979,12 +1060,12 @@ async function handleMainBotUpdate(update, storage) {
   }
 
   // Daily Free Ticket
-  if (/daily\s*free\s*ticket/i.test(text) || text === '/daily') {
+  if (/^(?:🎁\s*)?daily\s*free\s*ticket/i.test(text) || text === '/daily') {
     const result = await storage.claimDaily(userId);
     if (!result.success) {
       const formatted = formatCooldown(result.remainingMs);
       await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
-        chat_id: chatId,
+        chat_id: targetChatId,
         text:
           `⏳ <b>Daily Free Ticket Cooldown Active</b>\n\n` +
           `You have already claimed your free ticket for today.\n` +
@@ -995,7 +1076,7 @@ async function handleMainBotUpdate(update, storage) {
       return;
     }
     await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
-      chat_id: chatId,
+      chat_id: targetChatId,
       text:
         `🎁 <b>Daily Free Ticket Claimed Successfully!</b>\n\n` +
         `+1 🎫 has been added to your lecture balance.\n` +
@@ -1006,19 +1087,19 @@ async function handleMainBotUpdate(update, storage) {
     return;
   }
 
-  // Material Delivery Listeners (Flexible regex matching)
-  if (/long\s*lectures/i.test(text) || text === '/long') {
-    await deliverMaterial(storage, chatId, userId, 'long', from.username, from.first_name);
+  // Material Delivery Listeners (Strictly to userId / Private DM)
+  if (/^(?:🎬\s*)?long\s*lectures/i.test(text) || text === '/long') {
+    await deliverMaterial(storage, targetChatId, userId, 'long', from.username, from.first_name);
     return;
   }
 
-  if (/short\s*classes/i.test(text) || text === '/short') {
-    await deliverMaterial(storage, chatId, userId, 'short', from.username, from.first_name);
+  if (/^(?:⚡\s*)?short\s*classes/i.test(text) || text === '/short') {
+    await deliverMaterial(storage, targetChatId, userId, 'short', from.username, from.first_name);
     return;
   }
 
-  if (/image\s*diagrams?/i.test(text) || text === '/images') {
-    await deliverMaterial(storage, chatId, userId, 'images', from.username, from.first_name);
+  if (/^(?:🖼️\s*)?image\s*diagrams?/i.test(text) || text === '/images') {
+    await deliverMaterial(storage, targetChatId, userId, 'images', from.username, from.first_name);
     return;
   }
 
@@ -1027,7 +1108,7 @@ async function handleMainBotUpdate(update, storage) {
     const user = await storage.ensureUser(userId, from.username || '', from.first_name || '');
     const referralLink = await ensureUserReferralLink(storage, user);
     await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
-      chat_id: chatId,
+      chat_id: targetChatId,
       text:
         `🔗 <b>YOUR PERSONAL REFERRAL LINK:</b>\n\n` +
         `<code>${referralLink || 'Unavailable'}</code>\n\n` +
