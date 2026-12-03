@@ -16,5 +16,8 @@ id = "222923aff43843448110e91667858303"
 [vars]
 TARGET_GROUP_URL = "https://t.me/gfopiu"
 
-[triggers]
-crons = ["0 * * * *"]
+# Hourly broadcast cron (0 * * * *) is triggered via .github/workflows/hourly-broadcast.yml
+# because this Cloudflare Free account already uses all 5 Cloudflare cron slots.
+# Uncomment below if a Cloudflare cron slot is freed or upgraded to Workers Paid:
+# [triggers]
+# crons = ["0 * * * *"]
