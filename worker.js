@@ -5,11 +5,13 @@
  * - 100% Free, 24/7 Uptime, Never Sleeps, Zero Cold Starts
  * - Handles both Main Bot (@EducatePeoples767_bot) & Uploader Bot (@UploadVideo82o8_bot)
  * - Persistent KV Storage (with auto-memory fallback)
- * - Auto-Categorization (Short <=60s, Long >60s, Images/Photos)
+ * - Auto-Categorization (Short <=60s, Long >60s & <30m, Full Movie >=30m, Images/Photos)
+ * - Uniform 1 Token (1 🎫) Pricing Across All Sections
  * - Random Content Selection with Immediate Back-to-Back Duplicate Prevention
  * - Force Join Gate with Permanent Group Links & HTML Blockquote UI
- * - Welcome 3 Tickets, Daily 1 Free Ticket, 1 Member Add = 1 Ticket Referral Tracking
- * - Webhook Setup API & CORS-Enabled Live Status API
+ * - Zero-Token Prompt with Direct Group URL Button & 1 Member Add = 1 Ticket Referral Tracking
+ * - Hourly Automated Mature Reminder Broadcast (0 * * * *) + /testbroadcast
+ * - Webhook Setup API & CORS-Enabled Live Status & Inventory API
  */
 
 // ============================================================================
@@ -21,6 +23,8 @@ const CONFIG = {
   ADMIN_IDS: [2025106353],
   STORAGE_CHANNEL_ID: "-1005809703056",
   REFERRAL_GROUP_ID: "-1003974731830",
+  TARGET_GROUP_URL: "https://t.me/gfopiu",
+  FULL_MOVIE_MIN_SECONDS: 30 * 60, // 30+ minutes = 1800s
 
   FORCE_JOIN_GROUPS: [
     {
@@ -40,9 +44,10 @@ const CONFIG = {
   ],
 
   TICKET_COSTS: {
-    long: 3,     // 🎬 Long Lectures [3 🎫]
-    short: 2,    // ⚡ Short Classes [2 🎫]
-    images: 1    // 🖼️ Image Diagrams [1 🎫]
+    full_movie: 1, // 🎥 Full Movie [1 🎫]
+    long: 1,       // 🎬 Long Lectures [1 🎫]
+    short: 1,      // ⚡ Short Classes [1 🎫]
+    images: 1      // 🖼️ Image Diagrams [1 🎫]
   },
   WELCOME_TICKETS: 3,
   DAILY_FREE_TICKETS: 1,
@@ -126,11 +131,24 @@ function formatCooldown(remainingMs) {
   return hours > 0 ? `${hours}h ${minutes}m left` : `${minutes}m left`;
 }
 
+const VALID_CATEGORIES = ['full_movie', 'long', 'short', 'images'];
+
 function formatCategory(category) {
   switch (category) {
+    case 'full_movie': return '🎥 Full Movie';
     case 'long': return '🎬 Long Lectures';
     case 'short': return '⚡ Short Classes';
     case 'images': return '🖼️ Image Diagrams';
+    default: return category;
+  }
+}
+
+function formatCategoryBadge(category) {
+  switch (category) {
+    case 'full_movie': return '🎥 Full Movie [1 🎫]';
+    case 'long': return '🎬 Long Lectures [1 🎫]';
+    case 'short': return '⚡ Short Classes [1 🎫]';
+    case 'images': return '🖼️ Image Diagrams [1 🎫]';
     default: return category;
   }
 }
@@ -139,11 +157,25 @@ function padDigits(num, size = 2) {
   return String(num ?? 0).padStart(size, '0');
 }
 
-// Persistent Reply Keyboard
+function extractTelegramUsername(url) {
+  if (!url) return '';
+  const match = String(url).trim().match(/t\.me\/([a-zA-Z0-9_]{3,})(?:\/|\?|$)/i);
+  if (!match) return '';
+  const uname = match[1].toLowerCase();
+  if (uname === 'joinchat' || uname.startsWith('+')) return '';
+  return uname;
+}
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// Persistent Reply Keyboard (Strictly for 1-on-1 private chats only)
 const MAIN_KEYBOARD = {
   keyboard: [
-    [{ text: 'Long Lectures [ 3 🎫 ]' }],
-    [{ text: 'Short Classes [ 2 🎫 ]' }],
+    [{ text: 'Full Movie [ 1 🎫 ]' }],
+    [{ text: 'Long Lectures [ 1 🎫 ]' }],
+    [{ text: 'Short Classes [ 1 🎫 ]' }],
     [{ text: 'Image diagrams [ 1 🎫 ]' }],
     [{ text: 'Student Profile' }]
   ],
@@ -157,9 +189,21 @@ const MAIN_KEYBOARD = {
 // Global in-memory cache for ultra-fast access and fallback
 const memoryStore = {
   users: {},
+  allUsers: [],
   materials: [...INITIAL_MATERIALS],
   referrals: {},
-  deliveries: []
+  deliveries: [],
+  settings: {
+    target_group_url: null,
+    upload_mode: 'auto'
+  },
+  broadcastState: {
+    index: 0,
+    lastRunAt: 0,
+    lastSent: 0,
+    lastBlocked: 0,
+    lastFailed: 0
+  }
 };
 
 function getStorage(env) {
@@ -167,27 +211,51 @@ function getStorage(env) {
 
   return {
     async loadState() {
-      if (!kv) return memoryStore;
-      try {
-        const [users, materials, referrals, deliveries] = await Promise.all([
-          kv.get('study_users', 'json'),
-          kv.get('study_materials', 'json'),
-          kv.get('study_referrals', 'json'),
-          kv.get('study_deliveries', 'json')
-        ]);
-        if (users) memoryStore.users = users;
-        if (materials && materials.length > 0) memoryStore.materials = materials;
-        if (referrals) memoryStore.referrals = referrals;
-        if (deliveries) memoryStore.deliveries = deliveries;
-      } catch (err) {
-        console.warn('KV read notice:', err.message);
+      if (kv) {
+        try {
+          const [users, materials, referrals, deliveries, allUsers, settings, broadcastState] = await Promise.all([
+            kv.get('study_users', 'json'),
+            kv.get('study_materials', 'json'),
+            kv.get('study_referrals', 'json'),
+            kv.get('study_deliveries', 'json'),
+            kv.get('all_users', 'json'),
+            kv.get('study_settings', 'json'),
+            kv.get('study_broadcast_state', 'json')
+          ]);
+          if (users) memoryStore.users = users;
+          if (materials && materials.length > 0) memoryStore.materials = materials;
+          if (referrals) memoryStore.referrals = referrals;
+          if (deliveries) memoryStore.deliveries = deliveries;
+          if (Array.isArray(allUsers)) memoryStore.allUsers = allUsers;
+          if (settings && typeof settings === 'object') {
+            memoryStore.settings = { ...memoryStore.settings, ...settings };
+          }
+          if (broadcastState && typeof broadcastState === 'object') {
+            memoryStore.broadcastState = { ...memoryStore.broadcastState, ...broadcastState };
+          }
+        } catch (err) {
+          console.warn('KV read notice:', err.message);
+        }
       }
+
+      // Sync allUsers index with users map so no user is ever missed
+      const idSet = new Set(memoryStore.allUsers.map(id => Number(id)).filter(Boolean));
+      for (const key of Object.keys(memoryStore.users)) {
+        const num = Number(key);
+        if (num) idSet.add(num);
+      }
+      memoryStore.allUsers = Array.from(idSet);
       return memoryStore;
     },
 
     async saveUsers() {
       if (!kv) return;
       try { await kv.put('study_users', JSON.stringify(memoryStore.users)); } catch (_) {}
+    },
+
+    async saveAllUsers() {
+      if (!kv) return;
+      try { await kv.put('all_users', JSON.stringify(memoryStore.allUsers)); } catch (_) {}
     },
 
     async saveMaterials() {
@@ -205,35 +273,129 @@ function getStorage(env) {
       try { await kv.put('study_deliveries', JSON.stringify(memoryStore.deliveries)); } catch (_) {}
     },
 
+    async saveSettings() {
+      if (!kv) return;
+      try { await kv.put('study_settings', JSON.stringify(memoryStore.settings)); } catch (_) {}
+    },
+
+    async saveBroadcastState() {
+      if (!kv) return;
+      try { await kv.put('study_broadcast_state', JSON.stringify(memoryStore.broadcastState)); } catch (_) {}
+    },
+
+    async getSettings() {
+      await this.loadState();
+      return memoryStore.settings;
+    },
+
+    async updateSettings(partial = {}) {
+      await this.loadState();
+      memoryStore.settings = { ...memoryStore.settings, ...partial };
+      await this.saveSettings();
+      return memoryStore.settings;
+    },
+
+    async getTargetGroupUrl() {
+      await this.loadState();
+      return memoryStore.settings?.target_group_url || env?.TARGET_GROUP_URL || CONFIG.TARGET_GROUP_URL;
+    },
+
     async ensureUser(userId, username = '', firstName = '') {
       await this.loadState();
-      const key = String(userId);
+      const numId = Number(userId);
+      const key = String(numId);
       const now = Date.now();
-      if (memoryStore.users[key]) {
-        if (username) memoryStore.users[key].username = username;
-        if (firstName) memoryStore.users[key].first_name = firstName;
-        memoryStore.users[key].updated_at = now;
-        await this.saveUsers();
-        return memoryStore.users[key];
+      let indexChanged = false;
+      if (!memoryStore.allUsers.includes(numId)) {
+        memoryStore.allUsers.push(numId);
+        indexChanged = true;
       }
+
+      if (memoryStore.users[key]) {
+        const u = memoryStore.users[key];
+        if (username) u.username = username;
+        if (firstName) u.first_name = firstName;
+        if (typeof u.full_movie_watched !== 'number') u.full_movie_watched = 0;
+        if (u.last_full_movie_id === undefined) u.last_full_movie_id = null;
+        u.is_active = true;
+        u.blocked_at = null;
+        u.updated_at = now;
+        await this.saveUsers();
+        if (indexChanged) await this.saveAllUsers();
+        return u;
+      }
+
       memoryStore.users[key] = {
-        user_id: Number(userId),
+        user_id: numId,
         username: username || '',
         first_name: firstName || '',
         tickets: CONFIG.WELCOME_TICKETS,
         last_daily_claim: 0,
         referral_link: null,
+        full_movie_watched: 0,
         long_watched: 0,
         short_watched: 0,
         images_watched: 0,
+        last_full_movie_id: null,
         last_long_id: null,
         last_short_id: null,
         last_images_id: null,
+        is_active: true,
+        blocked_at: null,
         created_at: now,
         updated_at: now
       };
-      await this.saveUsers();
+      await Promise.all([this.saveUsers(), this.saveAllUsers()]);
       return memoryStore.users[key];
+    },
+
+    async markUserBlocked(userId) {
+      await this.loadState();
+      const key = String(userId);
+      if (!memoryStore.users[key]) {
+        memoryStore.users[key] = {
+          user_id: Number(userId),
+          username: '',
+          first_name: '',
+          tickets: 0,
+          last_daily_claim: 0,
+          referral_link: null,
+          full_movie_watched: 0,
+          long_watched: 0,
+          short_watched: 0,
+          images_watched: 0,
+          last_full_movie_id: null,
+          last_long_id: null,
+          last_short_id: null,
+          last_images_id: null,
+          is_active: false,
+          blocked_at: Date.now(),
+          created_at: Date.now(),
+          updated_at: Date.now()
+        };
+      } else {
+        memoryStore.users[key].is_active = false;
+        memoryStore.users[key].blocked_at = Date.now();
+        memoryStore.users[key].updated_at = Date.now();
+      }
+      await this.saveUsers();
+    },
+
+    async getActiveUserIds() {
+      await this.loadState();
+      const idSet = new Set(memoryStore.allUsers.map(id => Number(id)).filter(Boolean));
+      for (const k of Object.keys(memoryStore.users)) {
+        const num = Number(k);
+        if (num) idSet.add(num);
+      }
+      const activeIds = [];
+      for (const uid of idSet) {
+        const user = memoryStore.users[String(uid)];
+        if (!user || user.is_active !== false) {
+          activeIds.push(uid);
+        }
+      }
+      return activeIds;
     },
 
     async getUser(userId) {
@@ -303,9 +465,14 @@ function getStorage(env) {
     async getUserProfile(userId) {
       const user = await this.getUser(userId);
       if (!user) return null;
-      const total_watched = (user.long_watched || 0) + (user.short_watched || 0) + (user.images_watched || 0);
+      const total_watched =
+        (user.full_movie_watched || 0) +
+        (user.long_watched || 0) +
+        (user.short_watched || 0) +
+        (user.images_watched || 0);
       return {
         ...user,
+        full_movie_watched: user.full_movie_watched || 0,
         total_watched,
         tickets_padded_2_digits: padDigits(user.tickets, 2)
       };
@@ -313,7 +480,8 @@ function getStorage(env) {
 
     async incrementWatched(userId, category) {
       const user = await this.ensureUser(userId);
-      if (category === 'long') user.long_watched = (user.long_watched || 0) + 1;
+      if (category === 'full_movie') user.full_movie_watched = (user.full_movie_watched || 0) + 1;
+      else if (category === 'long') user.long_watched = (user.long_watched || 0) + 1;
       else if (category === 'short') user.short_watched = (user.short_watched || 0) + 1;
       else if (category === 'images') user.images_watched = (user.images_watched || 0) + 1;
       user.updated_at = Date.now();
@@ -343,15 +511,34 @@ function getStorage(env) {
       return item.id;
     },
 
+    async updateMaterialCategory(materialId, newCategory) {
+      if (!VALID_CATEGORIES.includes(newCategory)) return null;
+      await this.loadState();
+      const item = memoryStore.materials.find(m => Number(m.id) === Number(materialId));
+      if (!item) return null;
+      item.category = newCategory;
+      await this.saveMaterials();
+      return item;
+    },
+
+    async getMaterials(categoryFilter = '') {
+      await this.loadState();
+      const list = categoryFilter && VALID_CATEGORIES.includes(categoryFilter)
+        ? memoryStore.materials.filter(m => m.category === categoryFilter)
+        : memoryStore.materials;
+      return [...list].sort((a, b) => (b.id || 0) - (a.id || 0));
+    },
+
     async getMaterialStock() {
       await this.loadState();
-      let long = 0, short = 0, images = 0;
+      let full_movie = 0, long = 0, short = 0, images = 0;
       for (const m of memoryStore.materials) {
-        if (m.category === 'long') long++;
+        if (m.category === 'full_movie') full_movie++;
+        else if (m.category === 'long') long++;
         else if (m.category === 'short') short++;
         else if (m.category === 'images') images++;
       }
-      return { long, short, images, total: memoryStore.materials.length };
+      return { full_movie, long, short, images, total: memoryStore.materials.length };
     },
 
     /**
@@ -366,7 +553,8 @@ function getStorage(env) {
 
       const user = await this.getUser(userId);
       let lastId = null;
-      if (category === 'long') lastId = user?.last_long_id;
+      if (category === 'full_movie') lastId = user?.last_full_movie_id;
+      else if (category === 'long') lastId = user?.last_long_id;
       else if (category === 'short') lastId = user?.last_short_id;
       else if (category === 'images') lastId = user?.last_images_id;
 
@@ -384,7 +572,8 @@ function getStorage(env) {
 
     async updateLastSentMaterial(userId, category, materialId) {
       const user = await this.ensureUser(userId);
-      if (category === 'long') user.last_long_id = materialId;
+      if (category === 'full_movie') user.last_full_movie_id = materialId;
+      else if (category === 'long') user.last_long_id = materialId;
       else if (category === 'short') user.last_short_id = materialId;
       else if (category === 'images') user.last_images_id = materialId;
       user.updated_at = Date.now();
@@ -418,19 +607,45 @@ function getStorage(env) {
       return true;
     },
 
+    async getBroadcastState() {
+      await this.loadState();
+      return memoryStore.broadcastState;
+    },
+
+    async updateBroadcastState(partial) {
+      await this.loadState();
+      memoryStore.broadcastState = { ...memoryStore.broadcastState, ...partial };
+      await this.saveBroadcastState();
+      return memoryStore.broadcastState;
+    },
+
     async getSystemStats() {
       await this.loadState();
       const stock = await this.getMaterialStock();
       const userKeys = Object.keys(memoryStore.users);
       let totalTickets = 0;
-      for (const k of userKeys) totalTickets += (memoryStore.users[k].tickets || 0);
+      let activeUsers = 0;
+      let blockedUsers = 0;
+      for (const k of userKeys) {
+        const u = memoryStore.users[k];
+        totalTickets += (u.tickets || 0);
+        if (u.is_active === false) blockedUsers++;
+        else activeUsers++;
+      }
+
+      const targetGroupUrl = await this.getTargetGroupUrl();
 
       return {
         stock,
-        totalUsers: userKeys.length,
+        totalUsers: Math.max(userKeys.length, memoryStore.allUsers.length),
+        activeUsers,
+        blockedUsers,
         totalTicketsInCirculation: totalTickets,
         totalDeliveries: memoryStore.deliveries.length,
         totalReferrals: Object.keys(memoryStore.referrals).length,
+        targetGroupUrl,
+        uploadMode: memoryStore.settings?.upload_mode || 'auto',
+        broadcastState: memoryStore.broadcastState,
         storageEngine: kv ? 'Cloudflare KV (Persistent)' : 'In-Memory (Ephemeral)'
       };
     }
@@ -500,6 +715,7 @@ function renderProfileMessage(profile) {
     `<blockquote>🟢  <b>STUDENT PROFILE</b>  🟢\n` +
     `━━━━━━━━━━━━━━━━━━━━\n` +
     `📈 <b>Student Progress</b> ............ ${profile.total_watched}\n` +
+    `🎥 FULL MOVIE : ${profile.full_movie_watched || 0}\n` +
     `🥀 LONG LECTURES : ${profile.long_watched}\n` +
     `🍸 SHORT CLASSES : ${profile.short_watched}\n` +
     `🍷 IMAGE DIAGRAMS : ${profile.images_watched}\n` +
@@ -536,37 +752,168 @@ async function ensureUserReferralLink(storage, user) {
   }
 }
 
+/**
+ * Zero-Token Prompt: Sent whenever balance is 0 before watching or immediately after spending the last token.
+ */
+async function sendZeroTokenPrompt(storage, chatId, remainingTickets = 0) {
+  const targetGroupUrl = await storage.getTargetGroupUrl();
+  await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
+    chat_id: chatId,
+    text:
+      `<blockquote>🎫 <b>YOUR TOKENS HAVE RUN OUT!</b> 🎫\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `🎟️ Current Balance: <b>${remainingTickets} 🎫</b>\n\n` +
+      `🎫 Your tokens have run out! Add just <b>1 new member</b> to our official group to unlock more free tokens instantly.\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `👇 <i>Tap the button below to open the group and add 1 member, or claim your daily bonus:</i></blockquote>`,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: '➕ Open Group & Add 1 Member', url: targetGroupUrl }],
+        [{ text: '🎁 Claim Daily Free Ticket', callback_data: 'claim_daily_ticket' }],
+        [{ text: '🔗 Get My Referral Link', callback_data: 'get_referral_link' }]
+      ]
+    }
+  });
+}
+
+// ============================================================================
+// HOURLY AUTOMATED MATURE REMINDER BROADCAST ENGINE (0 * * * *)
+// ============================================================================
+const HOURLY_BROADCAST_MESSAGES = [
+  `🌙 <b>Ready for your next session?</b>\n\nFresh full-length videos and exclusive lectures are waiting inside—tap below to start watching anytime.`,
+  `✨ <b>Your hourly watchlist is refreshed</b>\n\nNew 30+ minute Full Movies, Long Lectures, and Short Classes are ready—all unlocked for just <b>1 🎫</b> each.`,
+  `🎬 <b>Time to unwind &amp; explore</b>\n\nStep back into your private archive for curated full-length features and top-rated classes waiting for you right now.`,
+  `🕯️ <b>Exclusive picks are live</b>\n\nWhether you're in the mood for a 30+ min Full Movie or a quick session, everything is just one tap away for <b>1 🎫</b>.`,
+  `🥂 <b>Fresh drops in your private library</b>\n\nDon't let your tokens sit idle—open a category below and enjoy uninterrupted private viewing anytime.`,
+  `🌹 <b>Your next feature is waiting</b>\n\nFull Movies, Long Lectures, Short Classes &amp; Image Diagrams are freshly stocked. Tap below to begin watching.`
+];
+
+async function sendBroadcastMessageWithRetry(userId, payload) {
+  try {
+    await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
+      chat_id: userId,
+      ...payload
+    });
+    return { status: 'sent' };
+  } catch (err) {
+    const code = err.response?.error_code;
+    const desc = (err.message || '').toLowerCase();
+
+    // Handle 429 rate limit with retry_after
+    if (code === 429 || err.parameters?.retry_after) {
+      const waitSec = Math.min(Number(err.parameters?.retry_after || 3) + 1, 15);
+      await sleep(waitSec * 1000);
+      try {
+        await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
+          chat_id: userId,
+          ...payload
+        });
+        return { status: 'sent' };
+      } catch (retryErr) {
+        const rCode = retryErr.response?.error_code;
+        const rDesc = (retryErr.message || '').toLowerCase();
+        if (rCode === 403 || rDesc.includes('blocked') || rDesc.includes('deactivated') || rDesc.includes('chat not found')) {
+          return { status: 'blocked', error: retryErr.message };
+        }
+        return { status: 'failed', error: retryErr.message };
+      }
+    }
+
+    // Handle 403 Forbidden / Blocked / Deactivated user
+    if (
+      code === 403 ||
+      desc.includes('blocked by the user') ||
+      desc.includes('user is deactivated') ||
+      desc.includes('chat not found') ||
+      desc.includes('bot was blocked')
+    ) {
+      return { status: 'blocked', error: err.message };
+    }
+
+    return { status: 'failed', error: err.message };
+  }
+}
+
+async function runHourlyBroadcast(storage, options = {}) {
+  await storage.loadState();
+  const state = await storage.getBroadcastState();
+  const msgIndex = (Number(state?.index || 0)) % HOURLY_BROADCAST_MESSAGES.length;
+  const messageText = HOURLY_BROADCAST_MESSAGES[msgIndex];
+  const activeUserIds = await storage.getActiveUserIds();
+
+  const payload = {
+    text: messageText,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: '🎥 Full Movie [1 🎫]', callback_data: 'watch_full_movie' },
+          { text: '🎬 Long Lectures [1 🎫]', callback_data: 'watch_long' }
+        ],
+        [
+          { text: '⚡ Short Classes [1 🎫]', callback_data: 'watch_short' },
+          { text: '🖼️ Diagrams [1 🎫]', callback_data: 'watch_images' }
+        ],
+        [
+          { text: '🎓 Open Bot Menu', url: 'https://t.me/EducatePeoples767_bot?start=reminder' }
+        ]
+      ]
+    }
+  };
+
+  let sent = 0;
+  let blocked = 0;
+  let failed = 0;
+
+  for (const uid of activeUserIds) {
+    const res = await sendBroadcastMessageWithRetry(uid, payload);
+    if (res.status === 'sent') {
+      sent++;
+    } else if (res.status === 'blocked') {
+      blocked++;
+      await storage.markUserBlocked(uid);
+    } else {
+      failed++;
+    }
+    // Gentle throttle (~25 msg/sec) to avoid Telegram flood limits
+    await sleep(40);
+  }
+
+  const nextIndex = (msgIndex + 1) % HOURLY_BROADCAST_MESSAGES.length;
+  await storage.updateBroadcastState({
+    index: nextIndex,
+    lastRunAt: Date.now(),
+    lastSent: sent,
+    lastBlocked: blocked,
+    lastFailed: failed,
+    triggeredBy: options.triggeredBy || 'cron'
+  });
+
+  return {
+    totalTargeted: activeUserIds.length,
+    sent,
+    blocked,
+    failed,
+    messageIndex: msgIndex + 1,
+    totalTemplates: HOURLY_BROADCAST_MESSAGES.length
+  };
+}
+
 // Random Material Delivery Execution
 async function deliverMaterial(storage, targetChatId, userId, category, username, firstName) {
   // CRITICAL: Ensure destination is strictly the user's private DM (userId), NEVER a group or channel!
   const chatId = (typeof targetChatId === 'string' && targetChatId.startsWith('-')) || (typeof targetChatId === 'number' && targetChatId < 0)
     ? userId
     : (targetChatId || userId);
-  const cost = CONFIG.TICKET_COSTS[category];
+  const cost = CONFIG.TICKET_COSTS[category] ?? 1;
   const user = await storage.ensureUser(userId, username, firstName);
 
   // 1. Balance check
   if ((user?.tickets || 0) < cost) {
-    await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
-      chat_id: chatId,
-      text:
-        `<blockquote>❌  <b>INSUFFICIENT TICKETS</b>  ❌\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `Required for ${formatCategory(category)}: <b>${cost} 🎫</b>\n` +
-        `Your Current Balance: <b>${user?.tickets || 0} 🎫</b>\n` +
-        `━━━━━━━━━━━━━━━━━━━━\n` +
-        `💡 <b>How to earn more tickets:</b>\n` +
-        `• Claim your <b>Daily Free Ticket</b> (+1 🎫)\n` +
-        `• Add members to the study group (+1 🎫 per student)\n` +
-        `• Share your personal invite link!</blockquote>`,
-      parse_mode: 'HTML',
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: '🎁 Claim Daily Free Ticket', callback_data: 'claim_daily_ticket' }],
-          [{ text: '🔗 Get My Referral Link', callback_data: 'get_referral_link' }]
-        ]
-      }
-    });
+    await sendZeroTokenPrompt(storage, chatId, user?.tickets || 0);
     return;
   }
 
@@ -613,6 +960,11 @@ async function deliverMaterial(storage, targetChatId, userId, category, username
       parse_mode: 'HTML',
       reply_markup: MAIN_KEYBOARD
     });
+
+    // Trigger Zero-Token Prompt immediately if user just spent their last token
+    if ((updated?.tickets || 0) <= 0) {
+      await sendZeroTokenPrompt(storage, chatId, 0);
+    }
   } catch (err) {
     console.error(`Delivery failure:`, err);
     let diagnosticNote = '';
@@ -638,12 +990,57 @@ async function deliverMaterial(storage, targetChatId, userId, category, username
   }
 }
 
+/**
+ * Clears any old stuck ReplyKeyboardMarkup in a group/supergroup and redirects to private DM.
+ * Telegram Bot API ignores `remove_keyboard` when combined with `inline_keyboard` in the same
+ * `reply_markup`, so they are sent as separate messages.
+ */
+async function sendGroupPrivateChatRedirect(chatId, replyToMessageId) {
+  try {
+    await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
+      chat_id: chatId,
+      disable_notification: true,
+      text: '🧹 Removing old keyboard menu from group...',
+      reply_markup: { remove_keyboard: true }
+    });
+  } catch (err) {
+    console.error('Error clearing group keyboard:', err.message);
+  }
+
+  try {
+    await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
+      chat_id: chatId,
+      reply_to_message_id: replyToMessageId,
+      text:
+        `👋 Hi! Tap the button below to open my private chat for lectures, videos & your student profile:\n\n` +
+        `👉 <a href="https://t.me/EducatePeoples767_bot?start=group"><b>🎓 Open Educate Bot (Private Chat)</b></a>`,
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: '🎓 Open Educate Bot (Private Chat)', url: 'https://t.me/EducatePeoples767_bot?start=group' }]
+        ]
+      }
+    });
+  } catch (err) {
+    console.error('Error sending group private-chat redirect:', err.message);
+  }
+}
+
+async function isReferralGroupChat(storage, chat) {
+  if (!chat) return false;
+  if (String(chat.id) === String(CONFIG.REFERRAL_GROUP_ID)) return true;
+  const targetUrl = await storage.getTargetGroupUrl();
+  const targetUname = extractTelegramUsername(targetUrl);
+  const chatUname = (chat.username || '').toLowerCase();
+  return Boolean(targetUname && chatUname && targetUname === chatUname);
+}
+
 // ============================================================================
 // 6. MAIN BOT UPDATE HANDLER (@EducatePeoples767_bot)
 // ============================================================================
 async function handleMainBotUpdate(update, storage) {
   // 1. Group Events: Member Referral Tracking
-  if (update.message?.new_chat_members && String(update.message.chat?.id) === String(CONFIG.REFERRAL_GROUP_ID)) {
+  if (update.message?.new_chat_members && await isReferralGroupChat(storage, update.message.chat)) {
     const adder = update.message.from;
     if (adder) {
       for (const member of update.message.new_chat_members) {
@@ -670,7 +1067,7 @@ async function handleMainBotUpdate(update, storage) {
     return;
   }
 
-  if (update.chat_member && String(update.chat_member.chat?.id) === String(CONFIG.REFERRAL_GROUP_ID)) {
+  if (update.chat_member && await isReferralGroupChat(storage, update.chat_member.chat)) {
     const { old_chat_member, new_chat_member, invite_link } = update.chat_member;
     const wasOut = ['left', 'kicked'].includes(old_chat_member?.status);
     const isNowIn = ['member', 'administrator'].includes(new_chat_member?.status);
@@ -705,40 +1102,24 @@ async function handleMainBotUpdate(update, storage) {
   // Check if message is inside a group, supergroup, or channel
   const chatType = message?.chat?.type;
   if (chatType === 'group' || chatType === 'supergroup' || chatType === 'channel') {
+    if (chatType === 'channel') return;
+
     const text = (message.text || message.caption || '').trim();
     const entities = message.entities || message.caption_entities || [];
 
-    // Rule 1: Stuck Reply Keyboard Button Pressed in Group
-    // If a member clicks one of the old stuck keyboard buttons or lecture commands in a group:
-    // Do NOT send any video/profile in the group—instead send a single reply with:
-    // reply_markup: { remove_keyboard: true } and an inline URL button to open private chat.
-    const isStuckButton =
+    // Rule 1: Stuck Reply Keyboard Button, /start, or Bot Command Pressed in Group/Supergroup
+    // Clear any stuck keyboard via remove_keyboard: true and redirect to private chat.
+    const isStuckButtonOrCommand =
+      /^(?:🎥\s*|🎬\s*)?full\s*movies?/i.test(text) ||
       /^(?:🎬\s*)?long\s*lectures/i.test(text) ||
       /^(?:⚡\s*)?short\s*classes/i.test(text) ||
       /^(?:🖼️\s*)?image\s*diagrams?/i.test(text) ||
       /^(?:🟢\s*)?student\s*profile/i.test(text) ||
       /^(?:🎁\s*)?daily\s*free\s*ticket/i.test(text) ||
-      /^\/(?:long|short|images|profile|daily|referral)\b/i.test(text);
+      /^\/(?:start|fullmovie|movie|long|short|images|profile|daily|referral)(?:@educatepeoples767_bot)?(?:\s|$)/i.test(text);
 
-    if (isStuckButton) {
-      try {
-        await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
-          chat_id: message.chat.id,
-          reply_to_message_id: message.message_id,
-          text:
-            `👋 Hi! Tap the button below to open my private chat for lectures, videos & your student profile:\n\n` +
-            `👉 <a href="https://t.me/EducatePeoples767_bot?start=group"><b>🎓 Open Educate Bot (Private Chat)</b></a>`,
-          parse_mode: 'HTML',
-          reply_markup: {
-            remove_keyboard: true,
-            inline_keyboard: [
-              [{ text: '🎓 Open Educate Bot (Private Chat)', url: 'https://t.me/EducatePeoples767_bot?start=group' }]
-            ]
-          }
-        });
-      } catch (err) {
-        console.error('Error replying to stuck button in group:', err.message);
-      }
+    if (isStuckButtonOrCommand) {
+      await sendGroupPrivateChatRedirect(message.chat.id, message.message_id);
       return;
     }
 
@@ -758,20 +1139,7 @@ async function handleMainBotUpdate(update, storage) {
     }
 
     if (isMentioned) {
-      try {
-        await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
-          chat_id: message.chat.id,
-          reply_to_message_id: message.message_id,
-          text: '👋 Hi! Tap the button below to open my private chat for lectures, videos & your student profile:',
-          reply_markup: {
-            inline_keyboard: [
-              [{ text: '🎓 Open Educate Bot (Private Chat)', url: 'https://t.me/EducatePeoples767_bot?start=group' }]
-            ]
-          }
-        });
-      } catch (err) {
-        console.error('Group mention reply notice:', err.message);
-      }
+      await sendGroupPrivateChatRedirect(message.chat.id, message.message_id);
       return;
     }
 
@@ -786,9 +1154,58 @@ async function handleMainBotUpdate(update, storage) {
   const userId = from.id; // Strictly the user's private ID
   const isPrivateChat = (message?.chat?.type === 'private') || (callbackQuery?.message?.chat?.type === 'private');
 
+  // Track every private user who starts or interacts with the bot in KV (all_users + study_users)
+  if (isPrivateChat) {
+    await storage.ensureUser(userId, from.username || '', from.first_name || '');
+  }
+
   // Rule 3: Callback Queries clicked from groups must NEVER send messages/keyboards to the group.
   // Everything must be routed strictly to the user's private DM (userId)!
   const targetChatId = userId;
+
+  // Admin-only commands in Main Bot private chat (/testbroadcast, /setgroup)
+  if (isPrivateChat && message?.text && CONFIG.ADMIN_IDS.includes(Number(userId))) {
+    const adminText = message.text.trim();
+    if (/^\/testbroadcast(?:@educatepeoples767_bot)?(?:\s|$)/i.test(adminText)) {
+      await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
+        chat_id: targetChatId,
+        text: '📡 <b>Running Hourly Reminder Broadcast Test...</b>',
+        parse_mode: 'HTML'
+      });
+      const result = await runHourlyBroadcast(storage, { triggeredBy: `admin:${userId}` });
+      await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
+        chat_id: targetChatId,
+        text:
+          `✅ <b>Broadcast Test Complete</b>\n\n` +
+          `👥 <b>Targeted Active Users:</b> ${result.totalTargeted}\n` +
+          `📨 <b>Delivered:</b> ${result.sent}\n` +
+          `🚫 <b>Blocked/Deactivated (marked inactive):</b> ${result.blocked}\n` +
+          `⚠️ <b>Other Failures:</b> ${result.failed}\n` +
+          `📝 <b>Template Used:</b> #${result.messageIndex}/${result.totalTemplates}`,
+        parse_mode: 'HTML'
+      });
+      return;
+    }
+
+    if (/^\/setgroup(?:@educatepeoples767_bot)?\s+/i.test(adminText)) {
+      const newUrl = adminText.replace(/^\/setgroup(?:@educatepeoples767_bot)?\s+/i, '').trim();
+      if (!/^https?:\/\/t\.me\//i.test(newUrl)) {
+        await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
+          chat_id: targetChatId,
+          text: '⚠️ Invalid group URL. Example: <code>/setgroup https://t.me/gfopiu</code>',
+          parse_mode: 'HTML'
+        });
+        return;
+      }
+      await storage.updateSettings({ target_group_url: newUrl });
+      await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
+        chat_id: targetChatId,
+        text: `✅ <b>Target Group URL Updated!</b>\n\nNew button URL: <code>${escapeHtml(newUrl)}</code>`,
+        parse_mode: 'HTML'
+      });
+      return;
+    }
+  }
 
   // Gate Check Bypass for Verification Action
   if (callbackQuery?.data === 'verify_force_join') {
@@ -889,6 +1306,21 @@ async function handleMainBotUpdate(update, storage) {
   if (callbackQuery) {
     const data = callbackQuery.data;
 
+    if (data === 'watch_full_movie' || data === 'watch_long' || data === 'watch_short' || data === 'watch_images') {
+      const catMap = {
+        watch_full_movie: 'full_movie',
+        watch_long: 'long',
+        watch_short: 'short',
+        watch_images: 'images'
+      };
+      await tgCall(CONFIG.MAIN_BOT_TOKEN, 'answerCallbackQuery', {
+        callback_query_id: callbackQuery.id,
+        text: `Loading ${formatCategory(catMap[data])}...`
+      });
+      await deliverMaterial(storage, targetChatId, userId, catMap[data], from.username, from.first_name);
+      return;
+    }
+
     if (data === 'refresh_profile') {
       const profile = await storage.getUserProfile(userId);
       await tgCall(CONFIG.MAIN_BOT_TOKEN, 'answerCallbackQuery', {
@@ -982,37 +1414,38 @@ async function handleMainBotUpdate(update, storage) {
       await tgCall(CONFIG.MAIN_BOT_TOKEN, 'answerCallbackQuery', { callback_query_id: callbackQuery.id });
       const user = await storage.ensureUser(userId, from.username || '', from.first_name || '');
       const referralLink = await ensureUserReferralLink(storage, user);
+      const targetGroupUrl = await storage.getTargetGroupUrl();
 
       const shareText =
         `🔗 <b>YOUR PERSONAL REFERRAL LINK:</b>\n\n` +
-        `<code>${referralLink || 'Unavailable'}</code>\n\n` +
+        `<code>${referralLink || targetGroupUrl}</code>\n\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
         `🎟️ <b>1 MEMBER ADD = 1 TICKET [ +1 🎫 ]</b>\n\n` +
         `<b>Ways to earn tickets:</b>\n` +
-        `1. <b>Direct Add:</b> Add friends directly into the study group.\n` +
+        `1. <b>Direct Add:</b> Add friends directly into our official group.\n` +
         `2. <b>Invite Link:</b> Share your link above; when a student joins, you instantly receive +1 🎫!\n\n` +
         `⚡ <i>Every member you add is permanently tracked to your account.</i>`;
 
-      const inline_keyboard = referralLink
-        ? [
-            [{ text: '↗️ Open Study Group', url: referralLink }],
-            [{ text: '📲 Share With Friends', url: `https://t.me/share/url?url=${encodeURIComponent(referralLink)}&text=${encodeURIComponent('Join our study group to access free lectures and diagrams!')}` }]
-          ]
-        : undefined;
+      const groupLink = referralLink || targetGroupUrl;
+      const inline_keyboard = [
+        [{ text: '➕ Open Group & Add 1 Member', url: targetGroupUrl }],
+        [{ text: '📲 Share With Friends', url: `https://t.me/share/url?url=${encodeURIComponent(groupLink)}&text=${encodeURIComponent('Join our official group to access free lectures, movies and diagrams!')}` }]
+      ];
 
       await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
         chat_id: targetChatId,
         text: shareText,
         parse_mode: 'HTML',
         disable_web_page_preview: true,
-        reply_markup: inline_keyboard ? { inline_keyboard } : undefined
+        reply_markup: { inline_keyboard }
       });
       return;
     }
   }
 
   // Handle Text Commands & Keyboard Buttons (Strictly in Private DM)
-  const text = (message?.text || '').trim();
+  if (!message || message.chat?.type !== 'private') return;
+  const text = (message.text || '').trim();
 
   if (text.startsWith('/start')) {
     const user = await storage.ensureUser(userId, from.username || '', from.first_name || '');
@@ -1023,14 +1456,15 @@ async function handleMainBotUpdate(update, storage) {
       text:
         `🎓 <b>Welcome to the Study Lecture Portal, ${escapeHtml(from.first_name)}!</b>\n\n` +
         `🎁 <b>Welcome Bonus:</b> <b>3 Tickets [ 3 🎫 ]</b> credited to your account!\n\n` +
-        `📚 <b>Lecture Pricing:</b>\n` +
-        `• 🎬 <b>Long Lectures:</b> 3 🎫\n` +
-        `• ⚡ <b>Short Classes:</b> 2 🎫\n` +
+        `📚 <b>Section Pricing (Uniform 1 🎫):</b>\n` +
+        `• 🎥 <b>Full Movie (30+ min):</b> 1 🎫\n` +
+        `• 🎬 <b>Long Lectures:</b> 1 🎫\n` +
+        `• ⚡ <b>Short Classes:</b> 1 🎫\n` +
         `• 🖼️ <b>Image Diagrams:</b> 1 🎫\n\n` +
         `💡 <b>Earn More Tickets:</b>\n` +
         `• Claim your <b>Daily Free Ticket</b> every 24 hours (+1 🎫)\n` +
-        `• Add friends to our study group (+1 🎫 per student added)\n` +
-        `• Share your unique invite link with other students!\n\n` +
+        `• Add 1 member to our official group (+1 🎫 per member added)\n` +
+        `• Share your unique invite link with friends!\n\n` +
         `<i>Tap the buttons below to begin:</i>`,
       parse_mode: 'HTML',
       reply_markup: MAIN_KEYBOARD
@@ -1088,6 +1522,11 @@ async function handleMainBotUpdate(update, storage) {
   }
 
   // Material Delivery Listeners (Strictly to userId / Private DM)
+  if (/^(?:🎥\s*|🎬\s*)?full\s*movies?/i.test(text) || text === '/fullmovie' || text === '/movie') {
+    await deliverMaterial(storage, targetChatId, userId, 'full_movie', from.username, from.first_name);
+    return;
+  }
+
   if (/^(?:🎬\s*)?long\s*lectures/i.test(text) || text === '/long') {
     await deliverMaterial(storage, targetChatId, userId, 'long', from.username, from.first_name);
     return;
@@ -1107,14 +1546,19 @@ async function handleMainBotUpdate(update, storage) {
   if (text === '/referral') {
     const user = await storage.ensureUser(userId, from.username || '', from.first_name || '');
     const referralLink = await ensureUserReferralLink(storage, user);
+    const targetGroupUrl = await storage.getTargetGroupUrl();
     await tgCall(CONFIG.MAIN_BOT_TOKEN, 'sendMessage', {
       chat_id: targetChatId,
       text:
         `🔗 <b>YOUR PERSONAL REFERRAL LINK:</b>\n\n` +
-        `<code>${referralLink || 'Unavailable'}</code>\n\n` +
+        `<code>${referralLink || targetGroupUrl}</code>\n\n` +
         `🎟️ <b>1 MEMBER ADD = 1 TICKET [ +1 🎫 ]</b>`,
       parse_mode: 'HTML',
-      reply_markup: MAIN_KEYBOARD
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: '➕ Open Group & Add 1 Member', url: targetGroupUrl }]
+        ]
+      }
     });
     return;
   }
@@ -1123,7 +1567,111 @@ async function handleMainBotUpdate(update, storage) {
 // ============================================================================
 // 7. UPLOADER BOT UPDATE HANDLER (@UploadVideo82o8_bot)
 // ============================================================================
+function buildUploaderCategoryKeyboard(materialId, activeCategory) {
+  const btn = (cat, label) => ({
+    text: `${activeCategory === cat ? '✅ ' : ''}${label}`,
+    callback_data: `setcat:${materialId}:${cat}`
+  });
+  return {
+    inline_keyboard: [
+      [btn('full_movie', '🎥 Full Movie'), btn('long', '🎬 Long Lectures')],
+      [btn('short', '⚡ Short Classes'), btn('images', '🖼️ Image Diagrams')]
+    ]
+  };
+}
+
+function buildUploadModeKeyboard(activeMode) {
+  const btn = (mode, label) => ({
+    text: `${activeMode === mode ? '✅ ' : ''}${label}`,
+    callback_data: `uploadmode:${mode}`
+  });
+  return {
+    inline_keyboard: [
+      [btn('auto', '🤖 Auto-Detect (Default)')],
+      [btn('full_movie', '🎥 Full Movie'), btn('long', '🎬 Long Lectures')],
+      [btn('short', '⚡ Short Classes'), btn('images', '🖼️ Image Diagrams')]
+    ]
+  };
+}
+
 async function handleUploaderBotUpdate(update, storage) {
+  // Handle inline category switching or upload mode selection
+  if (update.callback_query) {
+    const cq = update.callback_query;
+    const uid = cq.from?.id;
+    if (!uid || !CONFIG.ADMIN_IDS.includes(Number(uid))) {
+      await tgCall(CONFIG.UPLOADER_BOT_TOKEN, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: '⛔ Access Denied: Admin authorization required.',
+        show_alert: true
+      });
+      return;
+    }
+
+    const data = cq.data || '';
+    if (data.startsWith('uploadmode:')) {
+      const newMode = data.split(':')[1];
+      if (!['auto', ...VALID_CATEGORIES].includes(newMode)) return;
+      await storage.updateSettings({ upload_mode: newMode });
+      await tgCall(CONFIG.UPLOADER_BOT_TOKEN, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: `Upload mode set to: ${newMode === 'auto' ? 'Auto-Detect' : formatCategory(newMode)}`
+      });
+      try {
+        await tgCall(CONFIG.UPLOADER_BOT_TOKEN, 'editMessageText', {
+          chat_id: cq.message.chat.id,
+          message_id: cq.message.message_id,
+          text:
+            `🎛️ <b>UPLOAD CATEGORY MODE</b>\n\n` +
+            `Current Mode: <b>${newMode === 'auto' ? '🤖 Auto-Detect (Short <=60s, Long <30m, Full Movie >=30m, Photos)' : formatCategoryBadge(newMode)}</b>\n\n` +
+            `Select a category below to force all incoming uploads into that section, or choose Auto-Detect:`,
+          parse_mode: 'HTML',
+          reply_markup: buildUploadModeKeyboard(newMode)
+        });
+      } catch (_) {}
+      return;
+    }
+
+    if (data.startsWith('setcat:')) {
+      const parts = data.split(':');
+      const materialId = Number(parts[1]);
+      const newCategory = parts[2];
+      const updatedItem = await storage.updateMaterialCategory(materialId, newCategory);
+      if (!updatedItem) {
+        await tgCall(CONFIG.UPLOADER_BOT_TOKEN, 'answerCallbackQuery', {
+          callback_query_id: cq.id,
+          text: '⚠️ Material not found or invalid category.',
+          show_alert: true
+        });
+        return;
+      }
+
+      const stock = await storage.getMaterialStock();
+      await tgCall(CONFIG.UPLOADER_BOT_TOKEN, 'answerCallbackQuery', {
+        callback_query_id: cq.id,
+        text: `✅ Moved to ${formatCategory(newCategory)}`
+      });
+
+      try {
+        await tgCall(CONFIG.UPLOADER_BOT_TOKEN, 'editMessageText', {
+          chat_id: cq.message.chat.id,
+          message_id: cq.message.message_id,
+          text:
+            `✅ <b>Media Stored &amp; Categorized!</b>\n\n` +
+            `📂 <b>Category:</b> ${formatCategoryBadge(newCategory)}\n` +
+            `🆔 <b>Material ID:</b> <code>#${updatedItem.id}</code> | <b>Storage Msg:</b> <code>#${updatedItem.storage_message_id}</code>\n\n` +
+            `📊 <b>Stock in this Category:</b> <b>${stock[newCategory]}</b> files\n` +
+            `📁 <b>Total Materials in System:</b> <b>${stock.total}</b> files\n\n` +
+            `👇 <i>Tap below anytime to switch category:</i>`,
+          parse_mode: 'HTML',
+          reply_markup: buildUploaderCategoryKeyboard(updatedItem.id, newCategory)
+        });
+      } catch (_) {}
+      return;
+    }
+    return;
+  }
+
   const message = update.message;
   if (!message) return;
 
@@ -1140,17 +1688,91 @@ async function handleUploaderBotUpdate(update, storage) {
 
   if (text.startsWith('/start')) {
     const adminName = escapeHtml(message.from.first_name || 'Admin');
+    const settings = await storage.getSettings();
+    const activeMode = settings.upload_mode || 'auto';
     await tgCall(CONFIG.UPLOADER_BOT_TOKEN, 'sendMessage', {
       chat_id: message.chat.id,
       text:
         `👋 <b>Welcome, ${adminName}!</b>\n\n` +
-        `⚡ <b>Auto-Categorization is ACTIVE on Cloudflare Worker!</b>\n` +
+        `⚡ <b>Auto-Categorization &amp; Manual Category Mode ACTIVE!</b>\n` +
         `Simply send or forward any media files (individual or bulk):\n\n` +
-        `• <b>Video &lt;= 60s:</b> Auto-saved to ⚡ <b>Short Classes [2 🎫]</b>\n` +
-        `• <b>Video &gt; 60s:</b> Auto-saved to 🎬 <b>Long Lectures [3 🎫]</b>\n` +
-        `• <b>Photos & Images:</b> Auto-saved to 🖼️ <b>Image Diagrams [1 🎫]</b>\n\n` +
-        `Media is copied to the Storage Channel without needing manual category buttons.\n\n` +
-        `📊 Type /stats at any time to view current inventory.`,
+        `• <b>Video &gt;= 30 min:</b> Auto-saved to 🎥 <b>Full Movie [1 🎫]</b>\n` +
+        `• <b>Video &gt; 60s &amp; &lt; 30 min:</b> Auto-saved to 🎬 <b>Long Lectures [1 🎫]</b>\n` +
+        `• <b>Video &lt;= 60s:</b> Auto-saved to ⚡ <b>Short Classes [1 🎫]</b>\n` +
+        `• <b>Photos &amp; Images:</b> Auto-saved to 🖼️ <b>Image Diagrams [1 🎫]</b>\n\n` +
+        `Every upload also includes <b>1-tap category buttons</b> so you can move any file into <b>Full Movie</b> or any other section anytime.\n\n` +
+        `🎛️ <b>Commands:</b>\n` +
+        `• /mode — Choose upload category mode (Auto / Full Movie / Long / Short / Images)\n` +
+        `• /stats — View stock, active users &amp; broadcast metrics\n` +
+        `• /testbroadcast — Trigger hourly reminder broadcast now\n` +
+        `• /setgroup &lt;url&gt; — Change zero-token group button link`,
+      parse_mode: 'HTML',
+      reply_markup: buildUploadModeKeyboard(activeMode)
+    });
+    return;
+  }
+
+  if (text.startsWith('/mode')) {
+    const arg = text.replace(/^\/mode(?:@\w+)?/i, '').trim().toLowerCase();
+    const settings = await storage.getSettings();
+    if (arg && ['auto', ...VALID_CATEGORIES].includes(arg)) {
+      await storage.updateSettings({ upload_mode: arg });
+      await tgCall(CONFIG.UPLOADER_BOT_TOKEN, 'sendMessage', {
+        chat_id: message.chat.id,
+        text: `✅ Upload mode updated to: <b>${arg === 'auto' ? '🤖 Auto-Detect' : formatCategoryBadge(arg)}</b>`,
+        parse_mode: 'HTML',
+        reply_markup: buildUploadModeKeyboard(arg)
+      });
+      return;
+    }
+    const mode = settings.upload_mode || 'auto';
+    await tgCall(CONFIG.UPLOADER_BOT_TOKEN, 'sendMessage', {
+      chat_id: message.chat.id,
+      text:
+        `🎛️ <b>UPLOAD CATEGORY MODE</b>\n\n` +
+        `Current Mode: <b>${mode === 'auto' ? '🤖 Auto-Detect' : formatCategoryBadge(mode)}</b>\n\n` +
+        `Select a category below:`,
+      parse_mode: 'HTML',
+      reply_markup: buildUploadModeKeyboard(mode)
+    });
+    return;
+  }
+
+  if (text.startsWith('/testbroadcast')) {
+    await tgCall(CONFIG.UPLOADER_BOT_TOKEN, 'sendMessage', {
+      chat_id: message.chat.id,
+      text: '📡 <b>Running Hourly Reminder Broadcast Test...</b>',
+      parse_mode: 'HTML'
+    });
+    const result = await runHourlyBroadcast(storage, { triggeredBy: `uploader_admin:${userId}` });
+    await tgCall(CONFIG.UPLOADER_BOT_TOKEN, 'sendMessage', {
+      chat_id: message.chat.id,
+      text:
+        `✅ <b>Broadcast Test Complete</b>\n\n` +
+        `👥 <b>Targeted Active Users:</b> ${result.totalTargeted}\n` +
+        `📨 <b>Delivered:</b> ${result.sent}\n` +
+        `🚫 <b>Blocked/Deactivated (marked inactive):</b> ${result.blocked}\n` +
+        `⚠️ <b>Other Failures:</b> ${result.failed}\n` +
+        `📝 <b>Template Used:</b> #${result.messageIndex}/${result.totalTemplates}`,
+      parse_mode: 'HTML'
+    });
+    return;
+  }
+
+  if (/^\/setgroup\s+/i.test(text)) {
+    const newUrl = text.replace(/^\/setgroup\s+/i, '').trim();
+    if (!/^https?:\/\/t\.me\//i.test(newUrl)) {
+      await tgCall(CONFIG.UPLOADER_BOT_TOKEN, 'sendMessage', {
+        chat_id: message.chat.id,
+        text: '⚠️ Invalid group URL. Example: <code>/setgroup https://t.me/gfopiu</code>',
+        parse_mode: 'HTML'
+      });
+      return;
+    }
+    await storage.updateSettings({ target_group_url: newUrl });
+    await tgCall(CONFIG.UPLOADER_BOT_TOKEN, 'sendMessage', {
+      chat_id: message.chat.id,
+      text: `✅ <b>Target Group URL Updated!</b>\n\nNew zero-token button link: <code>${escapeHtml(newUrl)}</code>`,
       parse_mode: 'HTML'
     });
     return;
@@ -1159,22 +1781,28 @@ async function handleUploaderBotUpdate(update, storage) {
   if (text.startsWith('/stats')) {
     const stats = await storage.getSystemStats();
     const stock = stats.stock;
+    const lastBc = stats.broadcastState?.lastRunAt
+      ? new Date(stats.broadcastState.lastRunAt).toISOString()
+      : 'Not run yet';
     await tgCall(CONFIG.UPLOADER_BOT_TOKEN, 'sendMessage', {
       chat_id: message.chat.id,
       text:
         `📊 <b>STUDY SYSTEM DASHBOARD</b> 📊\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
-        `📁 <b>Uploaded Materials Inventory:</b>\n` +
-        `🎬 Long Lectures [3 🎫]: <b>${stock.long}</b> files\n` +
-        `⚡ Short Classes [2 🎫]: <b>${stock.short}</b> files\n` +
+        `📁 <b>Uploaded Materials Inventory (All 1 🎫):</b>\n` +
+        `🎥 Full Movie [1 🎫]: <b>${stock.full_movie}</b> files\n` +
+        `🎬 Long Lectures [1 🎫]: <b>${stock.long}</b> files\n` +
+        `⚡ Short Classes [1 🎫]: <b>${stock.short}</b> files\n` +
         `🖼️ Image Diagrams [1 🎫]: <b>${stock.images}</b> files\n` +
         `📦 Total Stock: <b>${stock.total}</b> materials\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
-        `👥 <b>Student & Bot Metrics:</b>\n` +
-        `👤 Registered Students: <b>${stats.totalUsers}</b>\n` +
+        `👥 <b>Student &amp; Bot Metrics:</b>\n` +
+        `👤 Registered Students: <b>${stats.totalUsers}</b> (Active: <b>${stats.activeUsers}</b> | Blocked: <b>${stats.blockedUsers}</b>)\n` +
         `🎫 Active Tickets in Circulation: <b>${stats.totalTicketsInCirculation}</b>\n` +
         `🎓 Total Deliveries Completed: <b>${stats.totalDeliveries}</b>\n` +
         `🤝 Successful Referrals: <b>${stats.totalReferrals}</b>\n` +
+        `🔗 Group Button URL: <code>${escapeHtml(stats.targetGroupUrl)}</code>\n` +
+        `📣 Last Broadcast: <code>${lastBc}</code>\n` +
         `📦 Engine: <b>${stats.storageEngine}</b>\n` +
         `━━━━━━━━━━━━━━━━━━━━`,
       parse_mode: 'HTML'
@@ -1183,6 +1811,9 @@ async function handleUploaderBotUpdate(update, storage) {
   }
 
   // Media Detection & Auto-Categorization
+  const settings = await storage.getSettings();
+  const forcedMode = VALID_CATEGORIES.includes(settings.upload_mode) ? settings.upload_mode : null;
+
   let category = '';
   let categoryName = '';
   let mediaType = 'unknown';
@@ -1191,46 +1822,54 @@ async function handleUploaderBotUpdate(update, storage) {
   if (message.video) {
     mediaType = 'video';
     const duration = message.video.duration || 0;
-    if (duration <= 60) {
-      category = 'short';
-      categoryName = '⚡ Short Classes [2 🎫]';
-      durationText = `${duration}s`;
-    } else {
+    const mins = Math.floor(duration / 60);
+    const secs = duration % 60;
+    durationText = duration >= 60 ? `${mins}m ${secs}s` : `${duration}s`;
+
+    if (forcedMode) {
+      category = forcedMode;
+    } else if (duration >= CONFIG.FULL_MOVIE_MIN_SECONDS) {
+      category = 'full_movie';
+    } else if (duration > 60) {
       category = 'long';
-      categoryName = '🎬 Long Lectures [3 🎫]';
-      durationText = `${Math.floor(duration / 60)}m ${duration % 60}s`;
+    } else {
+      category = 'short';
     }
+    categoryName = formatCategoryBadge(category);
   } else if (message.video_note) {
     mediaType = 'video_note';
-    category = 'short';
-    categoryName = '⚡ Short Classes [2 🎫]';
+    category = forcedMode || 'short';
+    categoryName = formatCategoryBadge(category);
     durationText = `${message.video_note.duration || 0}s (Video Note)`;
   } else if (message.animation) {
     mediaType = 'animation';
-    category = 'short';
-    categoryName = '⚡ Short Classes [2 🎫]';
+    category = forcedMode || 'short';
+    categoryName = formatCategoryBadge(category);
     durationText = `${message.animation.duration || 0}s (GIF/Animation)`;
   } else if (message.photo) {
     mediaType = 'photo';
-    category = 'images';
-    categoryName = '🖼️ Image Diagrams [1 🎫]';
+    category = forcedMode || 'images';
+    categoryName = formatCategoryBadge(category);
     durationText = 'High-Res Photo';
   } else if (message.document) {
     mediaType = 'document';
     const mime = (message.document.mime_type || '').toLowerCase();
-    if (mime.startsWith('image/')) {
+    const fileName = (message.document.file_name || '').toLowerCase();
+    if (forcedMode) {
+      category = forcedMode;
+      durationText = `Document (${mime || 'file'})`;
+    } else if (mime.startsWith('image/')) {
       category = 'images';
-      categoryName = '🖼️ Image Diagrams [1 🎫]';
       durationText = `Image Doc (${mime})`;
     } else if (mime.startsWith('video/')) {
-      category = 'long';
-      categoryName = '🎬 Long Lectures [3 🎫]';
+      const isMovieHint = /movie|full|30m|1080p|720p/i.test(fileName + ' ' + (message.caption || ''));
+      category = isMovieHint ? 'full_movie' : 'long';
       durationText = `Video Doc (${mime})`;
     } else {
       category = 'images';
-      categoryName = '🖼️ Image Diagrams [1 🎫]';
       durationText = `Document (${mime || 'file'})`;
     }
+    categoryName = formatCategoryBadge(category);
   }
 
   if (!category) return; // Non-media message
@@ -1244,7 +1883,7 @@ async function handleUploaderBotUpdate(update, storage) {
     });
 
     // 2. Persist to storage
-    await storage.addMaterial(
+    const materialId = await storage.addMaterial(
       category,
       CONFIG.STORAGE_CHANNEL_ID,
       copied.message_id,
@@ -1259,13 +1898,15 @@ async function handleUploaderBotUpdate(update, storage) {
       chat_id: message.chat.id,
       reply_to_message_id: message.message_id,
       text:
-        `✅ <b>Media Auto-Categorized & Stored!</b>\n\n` +
+        `✅ <b>Media Auto-Categorized &amp; Stored!</b>\n\n` +
         `📂 <b>Category:</b> ${categoryName}\n` +
-        `🆔 <b>Storage Message ID:</b> <code>#${copied.message_id}</code>\n` +
-        `⏱️ <b>Media Info:</b> <code>${durationText}</code>\n\n` +
+        `🆔 <b>Material ID:</b> <code>#${materialId}</code> | <b>Storage Msg:</b> <code>#${copied.message_id}</code>\n` +
+        `⏱️ <b>Media Info:</b> <code>${escapeHtml(durationText)}</code>\n\n` +
         `📊 <b>Stock in this Category:</b> <b>${stock[category]}</b> files\n` +
-        `📁 <b>Total Materials in System:</b> <b>${stock.total}</b> files`,
-      parse_mode: 'HTML'
+        `📁 <b>Total Materials in System:</b> <b>${stock.total}</b> files\n\n` +
+        `👇 <i>Tap below to change category if needed:</i>`,
+      parse_mode: 'HTML',
+      reply_markup: buildUploaderCategoryKeyboard(materialId, category)
     });
   } catch (err) {
     console.error(`UploaderBot error copying to storage:`, err);
@@ -1281,9 +1922,17 @@ async function handleUploaderBotUpdate(update, storage) {
 }
 
 // ============================================================================
-// 8. CLOUDFLARE WORKER ROUTER & HTTP API
+// 8. CLOUDFLARE WORKER ROUTER, HTTP API & HOURLY CRON TRIGGER
 // ============================================================================
 export default {
+  async scheduled(event, env, ctx) {
+    const storage = getStorage(env);
+    ctx.waitUntil(
+      runHourlyBroadcast(storage, { triggeredBy: `cron:${event?.cron || '0 * * * *'}` })
+        .catch(err => console.error('Hourly broadcast cron error:', err))
+    );
+  },
+
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -1340,6 +1989,128 @@ export default {
         status: 200,
         headers: { 'Content-Type': 'application/json', ...corsHeaders }
       });
+    }
+
+    // Materials Inventory List API
+    if (path === '/api/materials' && method === 'GET') {
+      const category = url.searchParams.get('category') || '';
+      const materials = await storage.getMaterials(category);
+      const stock = await storage.getMaterialStock();
+      return new Response(JSON.stringify({
+        success: true,
+        stock,
+        materials: materials.slice(0, 100)
+      }, null, 2), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ...corsHeaders }
+      });
+    }
+
+    // Update Material Category API (for Web Dashboard)
+    if (path === '/api/materials/category' && method === 'POST') {
+      try {
+        const body = await request.json();
+        const materialId = Number(body.id);
+        const category = String(body.category || '');
+        if (!materialId || !VALID_CATEGORIES.includes(category)) {
+          return new Response(JSON.stringify({ success: false, error: 'Invalid id or category' }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders }
+          });
+        }
+        const updated = await storage.updateMaterialCategory(materialId, category);
+        if (!updated) {
+          return new Response(JSON.stringify({ success: false, error: 'Material not found' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders }
+          });
+        }
+        const stock = await storage.getMaterialStock();
+        return new Response(JSON.stringify({ success: true, material: updated, stock }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ success: false, error: err.message }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders }
+        });
+      }
+    }
+
+    // Add Material Directly from Storage Channel Message ID (Web Dashboard)
+    if (path === '/api/materials/add' && method === 'POST') {
+      try {
+        const body = await request.json();
+        const category = String(body.category || '');
+        const storageMessageId = Number(body.storage_message_id);
+        const mediaType = String(body.media_type || (category === 'images' ? 'photo' : 'video'));
+        const caption = String(body.caption || '');
+        if (!VALID_CATEGORIES.includes(category) || !storageMessageId) {
+          return new Response(JSON.stringify({ success: false, error: 'Valid category and storage_message_id required' }), {
+            status: 400,
+            headers: { 'Content-Type': 'application/json', ...corsHeaders }
+          });
+        }
+        const id = await storage.addMaterial(
+          category,
+          CONFIG.STORAGE_CHANNEL_ID,
+          storageMessageId,
+          mediaType,
+          caption,
+          CONFIG.ADMIN_IDS[0]
+        );
+        const stock = await storage.getMaterialStock();
+        return new Response(JSON.stringify({ success: true, id, stock }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ success: false, error: err.message }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders }
+        });
+      }
+    }
+
+    // Update Settings API (Target Group URL & Default Upload Mode)
+    if (path === '/api/settings' && method === 'POST') {
+      try {
+        const body = await request.json();
+        const patch = {};
+        if (typeof body.target_group_url === 'string' && /^https?:\/\/t\.me\//i.test(body.target_group_url.trim())) {
+          patch.target_group_url = body.target_group_url.trim();
+        }
+        if (typeof body.upload_mode === 'string' && ['auto', ...VALID_CATEGORIES].includes(body.upload_mode)) {
+          patch.upload_mode = body.upload_mode;
+        }
+        const updated = await storage.updateSettings(patch);
+        return new Response(JSON.stringify({ success: true, settings: updated }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ success: false, error: err.message }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders }
+        });
+      }
+    }
+
+    // Manual Broadcast Trigger API (for Web Dashboard Test)
+    if (path === '/api/broadcast' && method === 'POST') {
+      try {
+        const result = await runHourlyBroadcast(storage, { triggeredBy: 'dashboard' });
+        return new Response(JSON.stringify({ success: true, result }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders }
+        });
+      } catch (err) {
+        return new Response(JSON.stringify({ success: false, error: err.message }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json', ...corsHeaders }
+        });
+      }
     }
 
     // 1-Tap Webhook Setup API
@@ -1437,15 +2208,17 @@ export default {
 <body>
   <span class="badge">● Worker Active 24/7</span>
   <h1 style="margin-top: 0.5rem;">Telegram 2-Bot System</h1>
-  <p style="color: #94a3b8;">High-availability serverless backend hosted on Cloudflare Workers.</p>
+  <p style="color: #94a3b8;">High-availability serverless backend hosted on Cloudflare Workers (Uniform 1 🎫 Pricing + Hourly Cron).</p>
   
   <div class="card">
-    <h3 style="margin-top:0;">📦 Inventory Stock</h3>
+    <h3 style="margin-top:0;">📦 Inventory Stock (All 1 🎫)</h3>
     <div class="grid">
-      <div class="stat-box"><div>🎬 Long Lectures</div><div class="stat-num">${stats.stock.long}</div></div>
-      <div class="stat-box"><div>⚡ Short Classes</div><div class="stat-num">${stats.stock.short}</div></div>
-      <div class="stat-box"><div>🖼️ Image Diagrams</div><div class="stat-num">${stats.stock.images}</div></div>
+      <div class="stat-box"><div>🎥 Full Movie [1 🎫]</div><div class="stat-num">${stats.stock.full_movie}</div></div>
+      <div class="stat-box"><div>🎬 Long Lectures [1 🎫]</div><div class="stat-num">${stats.stock.long}</div></div>
+      <div class="stat-box"><div>⚡ Short Classes [1 🎫]</div><div class="stat-num">${stats.stock.short}</div></div>
+      <div class="stat-box"><div>🖼️ Image Diagrams [1 🎫]</div><div class="stat-num">${stats.stock.images}</div></div>
       <div class="stat-box"><div>📦 Total Materials</div><div class="stat-num">${stats.stock.total}</div></div>
+      <div class="stat-box"><div>👥 Active Bot Users</div><div class="stat-num">${stats.activeUsers}</div></div>
     </div>
   </div>
 
@@ -1458,7 +2231,8 @@ export default {
   <div class="card" style="font-size: 0.85rem; color: #94a3b8;">
     <p>🤖 <b>Main Bot:</b> <a href="https://t.me/EducatePeoples767_bot" style="color: #38bdf8;">@EducatePeoples767_bot</a></p>
     <p>⚡ <b>Uploader Bot:</b> <a href="https://t.me/UploadVideo82o8_bot" style="color: #38bdf8;">@UploadVideo82o8_bot</a></p>
-    <p>📊 <b>Live API:</b> <code>/api/stats</code></p>
+    <p>🔗 <b>Group Button URL:</b> <code>${escapeHtml(stats.targetGroupUrl)}</code></p>
+    <p>📊 <b>Live API:</b> <code>/api/stats</code> · <code>/api/materials</code></p>
   </div>
 </body>
 </html>`;

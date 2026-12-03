@@ -12,3 +12,9 @@ compatibility_date = "2024-11-01"
 [[kv_namespaces]]
 binding = "STUDY_KV"
 id = "222923aff43843448110e91667858303"
+
+[vars]
+TARGET_GROUP_URL = "https://t.me/gfopiu"
+
+[triggers]
+crons = ["0 * * * *"]

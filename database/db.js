@@ -36,14 +36,23 @@ try {
       tickets INTEGER DEFAULT ${config.WELCOME_TICKETS},
       last_daily_claim INTEGER DEFAULT 0,
       referral_link TEXT,
+      full_movie_watched INTEGER DEFAULT 0,
       long_watched INTEGER DEFAULT 0,
       short_watched INTEGER DEFAULT 0,
       images_watched INTEGER DEFAULT 0,
+      last_full_movie_id INTEGER DEFAULT NULL,
       last_long_id INTEGER DEFAULT NULL,
       last_short_id INTEGER DEFAULT NULL,
       last_images_id INTEGER DEFAULT NULL,
+      is_active INTEGER DEFAULT 1,
+      blocked_at INTEGER DEFAULT NULL,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT
     );
 
     CREATE TABLE IF NOT EXISTS materials (
@@ -88,9 +97,13 @@ try {
     CREATE INDEX IF NOT EXISTS idx_users_referral_link ON users(referral_link);
   `);
 
+  try { db.exec("ALTER TABLE users ADD COLUMN full_movie_watched INTEGER DEFAULT 0;"); } catch (_) {}
+  try { db.exec("ALTER TABLE users ADD COLUMN last_full_movie_id INTEGER DEFAULT NULL;"); } catch (_) {}
   try { db.exec("ALTER TABLE users ADD COLUMN last_long_id INTEGER DEFAULT NULL;"); } catch (_) {}
   try { db.exec("ALTER TABLE users ADD COLUMN last_short_id INTEGER DEFAULT NULL;"); } catch (_) {}
   try { db.exec("ALTER TABLE users ADD COLUMN last_images_id INTEGER DEFAULT NULL;"); } catch (_) {}
+  try { db.exec("ALTER TABLE users ADD COLUMN is_active INTEGER DEFAULT 1;"); } catch (_) {}
+  try { db.exec("ALTER TABLE users ADD COLUMN blocked_at INTEGER DEFAULT NULL;"); } catch (_) {}
   useSqlite = true;
   console.log(`📦 Storage Engine: SQLite (node:sqlite WAL mode) -> ${config.DATABASE_PATH}`);
 } catch (err) {
@@ -108,6 +121,10 @@ let jsonData = {
   referral_history: {},
   delivery_history: [],
   pending_uploads: {},
+  settings: {
+    target_group_url: config.TARGET_GROUP_URL,
+    upload_mode: 'auto'
+  },
   next_material_id: 1,
   next_delivery_id: 1
 };
@@ -137,13 +154,13 @@ function ensureUser(userId, username = '', firstName = '') {
   if (useSqlite) {
     const existing = db.prepare('SELECT * FROM users WHERE user_id = ?').get(userId);
     if (existing) {
-      db.prepare('UPDATE users SET username = ?, first_name = ?, updated_at = ? WHERE user_id = ?')
+      db.prepare('UPDATE users SET username = ?, first_name = ?, is_active = 1, blocked_at = NULL, updated_at = ? WHERE user_id = ?')
         .run(username || existing.username, firstName || existing.first_name, now, userId);
-      return { ...existing, username: username || existing.username, first_name: firstName || existing.first_name };
+      return { ...existing, username: username || existing.username, first_name: firstName || existing.first_name, is_active: 1 };
     }
     db.prepare(`
-      INSERT INTO users (user_id, username, first_name, tickets, last_daily_claim, referral_link, long_watched, short_watched, images_watched, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 0, NULL, 0, 0, 0, ?, ?)
+      INSERT INTO users (user_id, username, first_name, tickets, last_daily_claim, referral_link, full_movie_watched, long_watched, short_watched, images_watched, is_active, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 0, NULL, 0, 0, 0, 0, 1, ?, ?)
     `).run(userId, username, firstName, config.WELCOME_TICKETS, now, now);
     return db.prepare('SELECT * FROM users WHERE user_id = ?').get(userId);
   } else {
@@ -151,6 +168,9 @@ function ensureUser(userId, username = '', firstName = '') {
     if (jsonData.users[key]) {
       if (username) jsonData.users[key].username = username;
       if (firstName) jsonData.users[key].first_name = firstName;
+      if (typeof jsonData.users[key].full_movie_watched !== 'number') jsonData.users[key].full_movie_watched = 0;
+      jsonData.users[key].is_active = true;
+      jsonData.users[key].blocked_at = null;
       jsonData.users[key].updated_at = now;
       saveJsonSync();
       return jsonData.users[key];
@@ -162,15 +182,69 @@ function ensureUser(userId, username = '', firstName = '') {
       tickets: config.WELCOME_TICKETS,
       last_daily_claim: 0,
       referral_link: null,
+      full_movie_watched: 0,
       long_watched: 0,
       short_watched: 0,
       images_watched: 0,
+      last_full_movie_id: null,
+      last_long_id: null,
+      last_short_id: null,
+      last_images_id: null,
+      is_active: true,
+      blocked_at: null,
       created_at: now,
       updated_at: now
     };
     saveJsonSync();
     return jsonData.users[key];
   }
+}
+
+function markUserBlocked(userId) {
+  const now = Date.now();
+  if (useSqlite) {
+    db.prepare('UPDATE users SET is_active = 0, blocked_at = ?, updated_at = ? WHERE user_id = ?').run(now, now, userId);
+    return;
+  }
+  const key = String(userId);
+  if (jsonData.users[key]) {
+    jsonData.users[key].is_active = false;
+    jsonData.users[key].blocked_at = now;
+    jsonData.users[key].updated_at = now;
+    saveJsonSync();
+  }
+}
+
+function getActiveUserIds() {
+  if (useSqlite) {
+    return db.prepare('SELECT user_id FROM users WHERE is_active IS NULL OR is_active = 1').all().map(r => r.user_id);
+  }
+  return Object.values(jsonData.users)
+    .filter(u => u.is_active !== false)
+    .map(u => u.user_id);
+}
+
+function getSetting(key, fallback = null) {
+  if (useSqlite) {
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+    return row ? row.value : fallback;
+  }
+  return (jsonData.settings && jsonData.settings[key] !== undefined) ? jsonData.settings[key] : fallback;
+}
+
+function setSetting(key, value) {
+  if (useSqlite) {
+    db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(key, String(value));
+    return value;
+  }
+  if (!jsonData.settings) jsonData.settings = {};
+  jsonData.settings[key] = value;
+  saveJsonSync();
+  return value;
+}
+
+function getTargetGroupUrl() {
+  return getSetting('target_group_url', config.TARGET_GROUP_URL) || config.TARGET_GROUP_URL;
 }
 
 function getUser(userId) {
@@ -274,11 +348,16 @@ function getUserProfile(userId) {
   const user = getUser(userId);
   if (!user) return null;
 
-  const total_watched = (user.long_watched || 0) + (user.short_watched || 0) + (user.images_watched || 0);
+  const total_watched =
+    (user.full_movie_watched || 0) +
+    (user.long_watched || 0) +
+    (user.short_watched || 0) +
+    (user.images_watched || 0);
   const tickets_padded_2_digits = padDigits(user.tickets, 2);
 
   return {
     ...user,
+    full_movie_watched: user.full_movie_watched || 0,
     total_watched,
     tickets_padded_2_digits
   };
@@ -287,7 +366,9 @@ function getUserProfile(userId) {
 function incrementWatched(userId, category) {
   const now = Date.now();
   if (useSqlite) {
-    if (category === 'long') {
+    if (category === 'full_movie') {
+      db.prepare('UPDATE users SET full_movie_watched = COALESCE(full_movie_watched, 0) + 1, updated_at = ? WHERE user_id = ?').run(now, userId);
+    } else if (category === 'long') {
       db.prepare('UPDATE users SET long_watched = long_watched + 1, updated_at = ? WHERE user_id = ?').run(now, userId);
     } else if (category === 'short') {
       db.prepare('UPDATE users SET short_watched = short_watched + 1, updated_at = ? WHERE user_id = ?').run(now, userId);
@@ -298,7 +379,8 @@ function incrementWatched(userId, category) {
   }
 
   const user = ensureUser(userId);
-  if (category === 'long') user.long_watched = (user.long_watched || 0) + 1;
+  if (category === 'full_movie') user.full_movie_watched = (user.full_movie_watched || 0) + 1;
+  else if (category === 'long') user.long_watched = (user.long_watched || 0) + 1;
   else if (category === 'short') user.short_watched = (user.short_watched || 0) + 1;
   else if (category === 'images') user.images_watched = (user.images_watched || 0) + 1;
   user.updated_at = now;
@@ -367,26 +449,42 @@ function addMaterial(category, storageChannelId, storageMessageId, mediaType, ca
   return id;
 }
 
+function updateMaterialCategory(materialId, newCategory) {
+  if (!['full_movie', 'long', 'short', 'images'].includes(newCategory)) return null;
+  if (useSqlite) {
+    db.prepare('UPDATE materials SET category = ? WHERE id = ?').run(newCategory, materialId);
+    return db.prepare('SELECT * FROM materials WHERE id = ?').get(materialId) || null;
+  }
+  const item = jsonData.materials.find(m => Number(m.id) === Number(materialId));
+  if (!item) return null;
+  item.category = newCategory;
+  saveJsonSync();
+  return item;
+}
+
 function getMaterialStock() {
   if (useSqlite) {
+    const fullMovieRow = db.prepare("SELECT COUNT(*) as cnt FROM materials WHERE category = 'full_movie'").get();
     const longRow = db.prepare("SELECT COUNT(*) as cnt FROM materials WHERE category = 'long'").get();
     const shortRow = db.prepare("SELECT COUNT(*) as cnt FROM materials WHERE category = 'short'").get();
     const imagesRow = db.prepare("SELECT COUNT(*) as cnt FROM materials WHERE category = 'images'").get();
     const totalRow = db.prepare("SELECT COUNT(*) as cnt FROM materials").get();
     return {
+      full_movie: Number(fullMovieRow.cnt || 0),
       long: Number(longRow.cnt || 0),
       short: Number(shortRow.cnt || 0),
       images: Number(imagesRow.cnt || 0),
       total: Number(totalRow.cnt || 0)
     };
   }
-  let long = 0, short = 0, images = 0;
+  let full_movie = 0, long = 0, short = 0, images = 0;
   for (const m of jsonData.materials) {
-    if (m.category === 'long') long++;
+    if (m.category === 'full_movie') full_movie++;
+    else if (m.category === 'long') long++;
     else if (m.category === 'short') short++;
     else if (m.category === 'images') images++;
   }
-  return { long, short, images, total: jsonData.materials.length };
+  return { full_movie, long, short, images, total: jsonData.materials.length };
 }
 
 function getRandomMaterialForUser(userId, category) {
@@ -409,7 +507,8 @@ function getRandomMaterialForUser(userId, category) {
   // More than 1 item: prevent immediate back-to-back duplicate
   const user = getUser(userId);
   let lastId = null;
-  if (category === 'long') lastId = user?.last_long_id;
+  if (category === 'full_movie') lastId = user?.last_full_movie_id;
+  else if (category === 'long') lastId = user?.last_long_id;
   else if (category === 'short') lastId = user?.last_short_id;
   else if (category === 'images') lastId = user?.last_images_id;
 
@@ -428,7 +527,9 @@ function getRandomMaterialForUser(userId, category) {
 function updateLastSentMaterial(userId, category, materialId) {
   const now = Date.now();
   if (useSqlite) {
-    if (category === 'long') {
+    if (category === 'full_movie') {
+      db.prepare("UPDATE users SET last_full_movie_id = ?, updated_at = ? WHERE user_id = ?").run(materialId, now, userId);
+    } else if (category === 'long') {
       db.prepare("UPDATE users SET last_long_id = ?, updated_at = ? WHERE user_id = ?").run(materialId, now, userId);
     } else if (category === 'short') {
       db.prepare("UPDATE users SET last_short_id = ?, updated_at = ? WHERE user_id = ?").run(materialId, now, userId);
@@ -437,7 +538,8 @@ function updateLastSentMaterial(userId, category, materialId) {
     }
   } else {
     const user = ensureUser(userId);
-    if (category === 'long') user.last_long_id = materialId;
+    if (category === 'full_movie') user.last_full_movie_id = materialId;
+    else if (category === 'long') user.last_long_id = materialId;
     else if (category === 'short') user.last_short_id = materialId;
     else if (category === 'images') user.last_images_id = materialId;
     user.updated_at = now;
@@ -529,6 +631,11 @@ function getSystemStats() {
 module.exports = {
   db,
   ensureUser,
+  markUserBlocked,
+  getActiveUserIds,
+  getSetting,
+  setSetting,
+  getTargetGroupUrl,
   getUser,
   addTickets,
   deductTickets,
@@ -542,6 +649,7 @@ module.exports = {
   getPendingUpload,
   deletePendingUpload,
   addMaterial,
+  updateMaterialCategory,
   getMaterialStock,
   getNextMaterialForUser,
   getRandomMaterialForUser,

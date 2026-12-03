@@ -7,7 +7,7 @@
 const { Telegraf, Markup } = require('telegraf');
 const config = require('../config');
 const db = require('../database/db');
-const { escapeHtml, formatCooldown, formatCategory, padDigits } = require('../utils/helpers');
+const { escapeHtml, formatCooldown, formatCategory, extractTelegramUsername, padDigits } = require('../utils/helpers');
 
 const mainBot = new Telegraf(config.MAIN_BOT_TOKEN);
 
@@ -15,13 +15,115 @@ mainBot.catch((err, ctx) => {
   console.error(`❌ MainBot error on update [${ctx?.updateType}]:`, err.message);
 });
 
-// Bottom Persistent Reply Keyboard
+// Bottom Persistent Reply Keyboard (Strictly 1-on-1 private chats only)
 const mainReplyKeyboard = Markup.keyboard([
-  ['Long Lectures [ 3 🎫 ]'],
-  ['Short Classes [ 2 🎫 ]'],
+  ['Full Movie [ 1 🎫 ]'],
+  ['Long Lectures [ 1 🎫 ]'],
+  ['Short Classes [ 1 🎫 ]'],
   ['Image diagrams [ 1 🎫 ]'],
   ['Student Profile']
 ]).resize().persistent();
+
+const HOURLY_BROADCAST_MESSAGES = [
+  `🌙 <b>Ready for your next session?</b>\n\nFresh full-length videos and exclusive lectures are waiting inside—tap below to start watching anytime.`,
+  `✨ <b>Your hourly watchlist is refreshed</b>\n\nNew 30+ minute Full Movies, Long Lectures, and Short Classes are ready—all unlocked for just <b>1 🎫</b> each.`,
+  `🎬 <b>Time to unwind &amp; explore</b>\n\nStep back into your private archive for curated full-length features and top-rated classes waiting for you right now.`,
+  `🕯️ <b>Exclusive picks are live</b>\n\nWhether you're in the mood for a 30+ min Full Movie or a quick session, everything is just one tap away for <b>1 🎫</b>.`,
+  `🥂 <b>Fresh drops in your private library</b>\n\nDon't let your tokens sit idle—open a category below and enjoy uninterrupted private viewing anytime.`,
+  `🌹 <b>Your next feature is waiting</b>\n\nFull Movies, Long Lectures, Short Classes &amp; Image Diagrams are freshly stocked. Tap below to begin watching.`
+];
+let broadcastIndex = 0;
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function sendZeroTokenPrompt(telegram, chatId, remainingTickets = 0) {
+  const targetGroupUrl = db.getTargetGroupUrl();
+  await telegram.sendMessage(
+    chatId,
+    `<blockquote>🎫 <b>YOUR TOKENS HAVE RUN OUT!</b> 🎫\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `🎟️ Current Balance: <b>${remainingTickets} 🎫</b>\n\n` +
+    `🎫 Your tokens have run out! Add just <b>1 new member</b> to our official group to unlock more free tokens instantly.\n` +
+    `━━━━━━━━━━━━━━━━━━━━\n` +
+    `👇 <i>Tap the button below to open the group and add 1 member, or claim your daily bonus:</i></blockquote>`,
+    {
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+      ...Markup.inlineKeyboard([
+        [Markup.button.url('➕ Open Group & Add 1 Member', targetGroupUrl)],
+        [Markup.button.callback('🎁 Claim Daily Free Ticket', 'claim_daily_ticket')],
+        [Markup.button.callback('🔗 Get My Referral Link', 'get_referral_link')]
+      ])
+    }
+  );
+}
+
+async function runHourlyBroadcast() {
+  const idx = broadcastIndex % HOURLY_BROADCAST_MESSAGES.length;
+  broadcastIndex = (idx + 1) % HOURLY_BROADCAST_MESSAGES.length;
+  const text = HOURLY_BROADCAST_MESSAGES[idx];
+  const userIds = db.getActiveUserIds();
+  const extra = {
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+    ...Markup.inlineKeyboard([
+      [
+        Markup.button.callback('🎥 Full Movie [1 🎫]', 'watch_full_movie'),
+        Markup.button.callback('🎬 Long Lectures [1 🎫]', 'watch_long')
+      ],
+      [
+        Markup.button.callback('⚡ Short Classes [1 🎫]', 'watch_short'),
+        Markup.button.callback('🖼️ Diagrams [1 🎫]', 'watch_images')
+      ],
+      [Markup.button.url('🎓 Open Bot Menu', 'https://t.me/EducatePeoples767_bot?start=reminder')]
+    ])
+  };
+
+  let sent = 0, blocked = 0, failed = 0;
+  for (const uid of userIds) {
+    try {
+      await mainBot.telegram.sendMessage(uid, text, extra);
+      sent++;
+    } catch (err) {
+      const code = err.response?.error_code;
+      const desc = (err.message || '').toLowerCase();
+      if (code === 429 || err.response?.parameters?.retry_after) {
+        const waitSec = Math.min(Number(err.response?.parameters?.retry_after || 3) + 1, 15);
+        await sleep(waitSec * 1000);
+        try {
+          await mainBot.telegram.sendMessage(uid, text, extra);
+          sent++;
+        } catch (retryErr) {
+          const rCode = retryErr.response?.error_code;
+          const rDesc = (retryErr.message || '').toLowerCase();
+          if (rCode === 403 || rDesc.includes('blocked') || rDesc.includes('deactivated')) {
+            db.markUserBlocked(uid);
+            blocked++;
+          } else {
+            failed++;
+          }
+        }
+      } else if (code === 403 || desc.includes('blocked') || desc.includes('deactivated') || desc.includes('chat not found')) {
+        db.markUserBlocked(uid);
+        blocked++;
+      } else {
+        failed++;
+      }
+    }
+    await sleep(40);
+  }
+  return { totalTargeted: userIds.length, sent, blocked, failed, messageIndex: idx + 1, totalTemplates: HOURLY_BROADCAST_MESSAGES.length };
+}
+
+function isReferralGroupChat(chat) {
+  if (!chat) return false;
+  if (String(chat.id) === String(config.REFERRAL_GROUP_ID)) return true;
+  const targetUname = extractTelegramUsername(db.getTargetGroupUrl());
+  const chatUname = (chat.username || '').toLowerCase();
+  return Boolean(targetUname && chatUname && targetUname === chatUname);
+}
 
 // In-Memory Fast Verification Cache (5-minute TTL to avoid slow Telegram API calls on every button tap)
 const verifiedUsersCache = new Map();
@@ -122,6 +224,7 @@ function renderProfileMessage(profile) {
     `<blockquote>🟢  <b>STUDENT PROFILE</b>  🟢\n` +
     `━━━━━━━━━━━━━━━━━━━━\n` +
     `📈 <b>Student Progress</b> ............ ${profile.total_watched}\n` +
+    `🎥 FULL MOVIE : ${profile.full_movie_watched || 0}\n` +
     `🥀 LONG LECTURES : ${profile.long_watched}\n` +
     `🍸 SHORT CLASSES : ${profile.short_watched}\n` +
     `🍷 IMAGE DIAGRAMS : ${profile.images_watched}\n` +
@@ -142,11 +245,13 @@ function createProfileInlineKeyboard() {
   ]);
 }
 
-// Gate Check Middleware
+// Track private users & Gate Check Middleware
 mainBot.use(async (ctx, next) => {
   if (ctx.chat?.type !== 'private') return next();
   const userId = ctx.from?.id;
   if (!userId) return next();
+
+  db.ensureUser(userId, ctx.from.username || '', ctx.from.first_name || '');
 
   if (ctx.callbackQuery && ctx.callbackQuery.data === 'verify_force_join') return next();
 
@@ -165,6 +270,34 @@ mainBot.use(async (ctx, next) => {
   return next();
 });
 
+// Admin Broadcast Test & Group URL Commands
+mainBot.command('testbroadcast', async (ctx) => {
+  if (ctx.chat?.type !== 'private') return;
+  if (!config.ADMIN_IDS.includes(Number(ctx.from?.id))) return;
+  await ctx.reply('📡 <b>Running Hourly Reminder Broadcast Test...</b>', { parse_mode: 'HTML' });
+  const result = await runHourlyBroadcast();
+  await ctx.reply(
+    `✅ <b>Broadcast Test Complete</b>\n\n` +
+    `👥 <b>Targeted Active Users:</b> ${result.totalTargeted}\n` +
+    `📨 <b>Delivered:</b> ${result.sent}\n` +
+    `🚫 <b>Blocked/Deactivated:</b> ${result.blocked}\n` +
+    `⚠️ <b>Failed:</b> ${result.failed}\n` +
+    `📝 <b>Template:</b> #${result.messageIndex}/${result.totalTemplates}`,
+    { parse_mode: 'HTML' }
+  );
+});
+
+mainBot.command('setgroup', async (ctx) => {
+  if (ctx.chat?.type !== 'private') return;
+  if (!config.ADMIN_IDS.includes(Number(ctx.from?.id))) return;
+  const newUrl = (ctx.message?.text || '').replace(/^\/setgroup(?:@\w+)?\s*/i, '').trim();
+  if (!/^https?:\/\/t\.me\//i.test(newUrl)) {
+    return ctx.reply('⚠️ Invalid group URL. Example: <code>/setgroup https://t.me/gfopiu</code>', { parse_mode: 'HTML' });
+  }
+  db.setSetting('target_group_url', newUrl);
+  return ctx.reply(`✅ <b>Target Group URL Updated!</b>\n\n<code>${escapeHtml(newUrl)}</code>`, { parse_mode: 'HTML' });
+});
+
 // /start Command
 mainBot.command('start', async (ctx) => {
   const userId = ctx.from.id;
@@ -178,14 +311,15 @@ mainBot.command('start', async (ctx) => {
   await ctx.reply(
     `🎓 <b>Welcome to the Study Lecture Portal, ${escapeHtml(firstName)}!</b>\n\n` +
     `🎁 <b>Welcome Bonus:</b> <b>3 Tickets [ 3 🎫 ]</b> credited to your account!\n\n` +
-    `📚 <b>Lecture Pricing:</b>\n` +
-    `• 🎬 <b>Long Lectures:</b> 3 🎫\n` +
-    `• ⚡ <b>Short Classes:</b> 2 🎫\n` +
+    `📚 <b>Section Pricing (Uniform 1 🎫):</b>\n` +
+    `• 🎥 <b>Full Movie (30+ min):</b> 1 🎫\n` +
+    `• 🎬 <b>Long Lectures:</b> 1 🎫\n` +
+    `• ⚡ <b>Short Classes:</b> 1 🎫\n` +
     `• 🖼️ <b>Image Diagrams:</b> 1 🎫\n\n` +
     `💡 <b>Earn More Tickets:</b>\n` +
     `• Claim your <b>Daily Free Ticket</b> every 24 hours (+1 🎫)\n` +
-    `• Add friends to our study group (+1 🎫 per student added)\n` +
-    `• Share your unique invite link with other students!\n\n` +
+    `• Add 1 member to our official group (+1 🎫 per member added)\n` +
+    `• Share your unique invite link with friends!\n\n` +
     `<i>Tap the buttons below to begin:</i>`,
     {
       parse_mode: 'HTML',
@@ -348,30 +482,14 @@ mainBot.command('referral', sendReferralLinkInfo);
 
 // Material Delivery Handler
 async function handleMaterialDelivery(ctx, category) {
+  if (ctx.chat?.type !== 'private') return;
   const userId = ctx.from.id;
-  const cost = config.TICKET_COSTS[category];
+  const cost = config.TICKET_COSTS[category] ?? 1;
   const user = db.getUser(userId) || db.ensureUser(userId, ctx.from.username || '', ctx.from.first_name || '');
 
   // 1. Check ticket balance
   if ((user?.tickets || 0) < cost) {
-    await ctx.reply(
-      `<blockquote>❌  <b>INSUFFICIENT TICKETS</b>  ❌\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `Required for ${formatCategory(category)}: <b>${cost} 🎫</b>\n` +
-      `Your Current Balance: <b>${user?.tickets || 0} 🎫</b>\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `💡 <b>How to earn more tickets:</b>\n` +
-      `• Claim your <b>Daily Free Ticket</b> (+1 🎫)\n` +
-      `• Add members to the study group (+1 🎫 per student)\n` +
-      `• Share your personal invite link!</blockquote>`,
-      {
-        parse_mode: 'HTML',
-        ...Markup.inlineKeyboard([
-          [Markup.button.callback('🎁 Claim Daily Free Ticket', 'claim_daily_ticket')],
-          [Markup.button.callback('🔗 Get My Referral Link', 'get_referral_link')]
-        ])
-      }
-    );
+    await sendZeroTokenPrompt(ctx.telegram, ctx.chat.id, user?.tickets || 0);
     return;
   }
 
@@ -413,6 +531,10 @@ async function handleMaterialDelivery(ctx, category) {
       `ENJOY YOUR EDUCATION LIFE! 🎓</blockquote>`,
       { parse_mode: 'HTML', ...mainReplyKeyboard }
     );
+
+    if ((updated?.tickets || 0) <= 0) {
+      await sendZeroTokenPrompt(ctx.telegram, ctx.chat.id, 0);
+    }
   } catch (err) {
     console.error(`❌ [Delivery Failed] User: ${userId}, Material: #${material.id}, StorageMsg: #${material.storage_message_id}:`, err);
 
@@ -436,18 +558,27 @@ async function handleMaterialDelivery(ctx, category) {
   }
 }
 
-// Flexible Regex Button Listeners
+// Inline Quick-Watch Listeners (from Hourly Reminder Broadcast)
+mainBot.action('watch_full_movie', async (ctx) => { await ctx.answerCbQuery(); return handleMaterialDelivery(ctx, 'full_movie'); });
+mainBot.action('watch_long', async (ctx) => { await ctx.answerCbQuery(); return handleMaterialDelivery(ctx, 'long'); });
+mainBot.action('watch_short', async (ctx) => { await ctx.answerCbQuery(); return handleMaterialDelivery(ctx, 'short'); });
+mainBot.action('watch_images', async (ctx) => { await ctx.answerCbQuery(); return handleMaterialDelivery(ctx, 'images'); });
+
+// Flexible Regex Button Listeners (Strictly Private Chats)
+mainBot.hears(/full\s*movies?/i, (ctx) => handleMaterialDelivery(ctx, 'full_movie'));
 mainBot.hears(/long\s*lectures/i, (ctx) => handleMaterialDelivery(ctx, 'long'));
 mainBot.hears(/short\s*classes/i, (ctx) => handleMaterialDelivery(ctx, 'short'));
 mainBot.hears(/image\s*diagrams?/i, (ctx) => handleMaterialDelivery(ctx, 'images'));
 
+mainBot.command('fullmovie', (ctx) => handleMaterialDelivery(ctx, 'full_movie'));
+mainBot.command('movie', (ctx) => handleMaterialDelivery(ctx, 'full_movie'));
 mainBot.command('long', (ctx) => handleMaterialDelivery(ctx, 'long'));
 mainBot.command('short', (ctx) => handleMaterialDelivery(ctx, 'short'));
 mainBot.command('images', (ctx) => handleMaterialDelivery(ctx, 'images'));
 
 // Referral Event Listeners
 mainBot.on('new_chat_members', async (ctx) => {
-  if (String(ctx.chat.id) !== String(config.REFERRAL_GROUP_ID)) return;
+  if (!isReferralGroupChat(ctx.chat)) return;
   const adder = ctx.message?.from;
   if (!adder) return;
 
@@ -474,7 +605,7 @@ mainBot.on('new_chat_members', async (ctx) => {
 });
 
 mainBot.on('chat_member', async (ctx) => {
-  if (String(ctx.chat?.id) !== String(config.REFERRAL_GROUP_ID)) return;
+  if (!isReferralGroupChat(ctx.chat)) return;
   const { old_chat_member, new_chat_member, invite_link } = ctx.chatMember;
   if (!new_chat_member || !old_chat_member) return;
 
@@ -503,5 +634,7 @@ mainBot.on('chat_member', async (ctx) => {
     }
   }
 });
+
+mainBot.runHourlyBroadcast = runHourlyBroadcast;
 
 module.exports = mainBot;

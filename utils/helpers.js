@@ -38,8 +38,12 @@ function formatCooldown(remainingMs) {
  * @param {string} category
  * @returns {string}
  */
+const VALID_CATEGORIES = ['full_movie', 'long', 'short', 'images'];
+
 function formatCategory(category) {
   switch (category) {
+    case 'full_movie':
+      return '🎥 Full Movie';
     case 'long':
       return '🎬 Long Lectures';
     case 'short':
@@ -49,6 +53,30 @@ function formatCategory(category) {
     default:
       return category;
   }
+}
+
+function formatCategoryBadge(category) {
+  switch (category) {
+    case 'full_movie':
+      return '🎥 Full Movie [1 🎫]';
+    case 'long':
+      return '🎬 Long Lectures [1 🎫]';
+    case 'short':
+      return '⚡ Short Classes [1 🎫]';
+    case 'images':
+      return '🖼️ Image Diagrams [1 🎫]';
+    default:
+      return category;
+  }
+}
+
+function extractTelegramUsername(url) {
+  if (!url) return '';
+  const match = String(url).trim().match(/t\.me\/([a-zA-Z0-9_]{3,})(?:\/|\?|$)/i);
+  if (!match) return '';
+  const uname = match[1].toLowerCase();
+  if (uname === 'joinchat' || uname.startsWith('+')) return '';
+  return uname;
 }
 
 /**
@@ -62,8 +90,11 @@ function padDigits(num, size = 2) {
 }
 
 module.exports = {
+  VALID_CATEGORIES,
   escapeHtml,
   formatCooldown,
   formatCategory,
+  formatCategoryBadge,
+  extractTelegramUsername,
   padDigits
 };

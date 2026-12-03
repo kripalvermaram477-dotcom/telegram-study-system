@@ -32,15 +32,18 @@ module.exports = {
     }
   ],
   REFERRAL_GROUP_ID: process.env.REFERRAL_GROUP_ID || "-1003974731830",
+  TARGET_GROUP_URL: process.env.TARGET_GROUP_URL || "https://t.me/gfopiu",
+  FULL_MOVIE_MIN_SECONDS: 30 * 60, // 30+ minutes = 1800s
 
   // 4. Database Storage Path
   DATABASE_PATH: process.env.DATABASE_PATH || path.join(__dirname, 'data', 'study_system.sqlite'),
 
-  // 5. Economy & Ticket Rules
+  // 5. Economy & Ticket Rules (Uniform 1 🎫 across all sections)
   TICKET_COSTS: {
-    long: 3,     // 🎬 Long Lectures [3 🎫]
-    short: 2,    // ⚡ Short Classes [2 🎫]
-    images: 1    // 🖼️ Image Diagrams [1 🎫]
+    full_movie: 1, // 🎥 Full Movie [1 🎫]
+    long: 1,       // 🎬 Long Lectures [1 🎫]
+    short: 1,      // ⚡ Short Classes [1 🎫]
+    images: 1      // 🖼️ Image Diagrams [1 🎫]
   },
   WELCOME_TICKETS: 3,         // 3 Tickets upon first registration
   DAILY_FREE_TICKETS: 1,      // +1 Ticket every 24 hours

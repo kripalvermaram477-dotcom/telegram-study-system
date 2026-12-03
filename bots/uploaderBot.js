@@ -1,19 +1,41 @@
 /**
  * Bot 1: Admin Uploader Bot
- * Auto-categorizes incoming media without manual inline buttons:
- * - Videos <= 60s -> Short Classes [2 🎫]
- * - Videos > 60s  -> Long Lectures [3 🎫]
+ * Auto-categorizes incoming media with manual 1-tap category override:
+ * - Videos >= 30m -> Full Movie [1 🎫]
+ * - Videos > 60s & < 30m -> Long Lectures [1 🎫]
+ * - Videos <= 60s -> Short Classes [1 🎫]
  * - Photos / Images -> Image Diagrams [1 🎫]
- * Batch-queues forwards to eliminate race conditions, immediately copies to Storage Channel,
- * and replies with instant stock confirmations.
  */
 
-const { Telegraf } = require('telegraf');
+const { Telegraf, Markup } = require('telegraf');
 const config = require('../config');
 const db = require('../database/db');
-const { escapeHtml, formatCategory } = require('../utils/helpers');
+const { VALID_CATEGORIES, escapeHtml, formatCategory, formatCategoryBadge } = require('../utils/helpers');
 
 const uploaderBot = new Telegraf(config.UPLOADER_BOT_TOKEN);
+
+function buildUploaderCategoryKeyboard(materialId, activeCategory) {
+  const btn = (cat, label) => Markup.button.callback(
+    `${activeCategory === cat ? '✅ ' : ''}${label}`,
+    `setcat:${materialId}:${cat}`
+  );
+  return Markup.inlineKeyboard([
+    [btn('full_movie', '🎥 Full Movie'), btn('long', '🎬 Long Lectures')],
+    [btn('short', '⚡ Short Classes'), btn('images', '🖼️ Image Diagrams')]
+  ]);
+}
+
+function buildUploadModeKeyboard(activeMode) {
+  const btn = (mode, label) => Markup.button.callback(
+    `${activeMode === mode ? '✅ ' : ''}${label}`,
+    `uploadmode:${mode}`
+  );
+  return Markup.inlineKeyboard([
+    [btn('auto', '🤖 Auto-Detect (Default)')],
+    [btn('full_movie', '🎥 Full Movie'), btn('long', '🎬 Long Lectures')],
+    [btn('short', '⚡ Short Classes'), btn('images', '🖼️ Image Diagrams')]
+  ]);
+}
 
 uploaderBot.catch((err, ctx) => {
   console.error(`❌ UploaderBot error on update [${ctx?.updateType}]:`, err.message);
@@ -33,17 +55,44 @@ uploaderBot.use(async (ctx, next) => {
 
 uploaderBot.command('start', async (ctx) => {
   const adminName = escapeHtml(ctx.from.first_name || 'Admin');
+  const activeMode = db.getSetting('upload_mode', 'auto') || 'auto';
   await ctx.reply(
     `👋 <b>Welcome, ${adminName}!</b>\n\n` +
-    `⚡ <b>Auto-Categorization is ACTIVE!</b>\n` +
-    `Simply send or forward any media files (individual or in bulk):\n\n` +
-    `• <b>Video &lt;= 60s:</b> Auto-saved to ⚡ <b>Short Classes [2 🎫]</b>\n` +
-    `• <b>Video &gt; 60s:</b> Auto-saved to 🎬 <b>Long Lectures [3 🎫]</b>\n` +
-    `• <b>Photos & Images:</b> Auto-saved to 🖼️ <b>Image Diagrams [1 🎫]</b>\n\n` +
-    `Media is immediately copied to the Storage Channel (stripping forward tags) without needing manual button clicks.\n\n` +
-    `📊 Type /stats at any time to view current inventory.`,
-    { parse_mode: 'HTML' }
+    `⚡ <b>Auto-Categorization &amp; Manual Category Mode ACTIVE!</b>\n` +
+    `Simply send or forward any media files (individual or bulk):\n\n` +
+    `• <b>Video &gt;= 30 min:</b> Auto-saved to 🎥 <b>Full Movie [1 🎫]</b>\n` +
+    `• <b>Video &gt; 60s &amp; &lt; 30 min:</b> Auto-saved to 🎬 <b>Long Lectures [1 🎫]</b>\n` +
+    `• <b>Video &lt;= 60s:</b> Auto-saved to ⚡ <b>Short Classes [1 🎫]</b>\n` +
+    `• <b>Photos &amp; Images:</b> Auto-saved to 🖼️ <b>Image Diagrams [1 🎫]</b>\n\n` +
+    `Every upload also includes <b>1-tap category buttons</b> so you can move any file into <b>Full Movie</b> anytime.\n\n` +
+    `📊 Type /stats for inventory or /mode to switch upload category mode.`,
+    { parse_mode: 'HTML', ...buildUploadModeKeyboard(activeMode) }
   );
+});
+
+uploaderBot.command('mode', async (ctx) => {
+  const arg = (ctx.message?.text || '').replace(/^\/mode(?:@\w+)?/i, '').trim().toLowerCase();
+  if (arg && ['auto', ...VALID_CATEGORIES].includes(arg)) {
+    db.setSetting('upload_mode', arg);
+    return ctx.reply(
+      `✅ Upload mode updated to: <b>${arg === 'auto' ? '🤖 Auto-Detect' : formatCategoryBadge(arg)}</b>`,
+      { parse_mode: 'HTML', ...buildUploadModeKeyboard(arg) }
+    );
+  }
+  const activeMode = db.getSetting('upload_mode', 'auto') || 'auto';
+  return ctx.reply(
+    `🎛️ <b>UPLOAD CATEGORY MODE</b>\n\nCurrent Mode: <b>${activeMode === 'auto' ? '🤖 Auto-Detect' : formatCategoryBadge(activeMode)}</b>`,
+    { parse_mode: 'HTML', ...buildUploadModeKeyboard(activeMode) }
+  );
+});
+
+uploaderBot.command('setgroup', async (ctx) => {
+  const newUrl = (ctx.message?.text || '').replace(/^\/setgroup(?:@\w+)?\s*/i, '').trim();
+  if (!/^https?:\/\/t\.me\//i.test(newUrl)) {
+    return ctx.reply('⚠️ Invalid group URL. Example: <code>/setgroup https://t.me/gfopiu</code>', { parse_mode: 'HTML' });
+  }
+  db.setSetting('target_group_url', newUrl);
+  return ctx.reply(`✅ <b>Target Group URL Updated!</b>\n\n<code>${escapeHtml(newUrl)}</code>`, { parse_mode: 'HTML' });
 });
 
 uploaderBot.command('stats', async (ctx) => {
@@ -53,20 +102,56 @@ uploaderBot.command('stats', async (ctx) => {
   await ctx.reply(
     `📊 <b>STUDY SYSTEM DASHBOARD</b> 📊\n` +
     `━━━━━━━━━━━━━━━━━━━━\n` +
-    `📁 <b>Uploaded Materials Inventory:</b>\n` +
-    `🎬 Long Lectures [3 🎫]: <b>${stock.long}</b> files\n` +
-    `⚡ Short Classes [2 🎫]: <b>${stock.short}</b> files\n` +
+    `📁 <b>Uploaded Materials Inventory (All 1 🎫):</b>\n` +
+    `🎥 Full Movie [1 🎫]: <b>${stock.full_movie}</b> files\n` +
+    `🎬 Long Lectures [1 🎫]: <b>${stock.long}</b> files\n` +
+    `⚡ Short Classes [1 🎫]: <b>${stock.short}</b> files\n` +
     `🖼️ Image Diagrams [1 🎫]: <b>${stock.images}</b> files\n` +
     `📦 Total Stock: <b>${stock.total}</b> materials\n` +
     `━━━━━━━━━━━━━━━━━━━━\n` +
-    `👥 <b>Student & Bot Metrics:</b>\n` +
+    `👥 <b>Student &amp; Bot Metrics:</b>\n` +
     `👤 Registered Students: <b>${stats.totalUsers}</b>\n` +
     `🎫 Active Tickets in Circulation: <b>${stats.totalTicketsInCirculation}</b>\n` +
     `🎓 Total Deliveries Completed: <b>${stats.totalDeliveries}</b>\n` +
     `🤝 Successful Referrals: <b>${stats.totalReferrals}</b>\n` +
+    `🔗 Group Button URL: <code>${escapeHtml(db.getTargetGroupUrl())}</code>\n` +
     `━━━━━━━━━━━━━━━━━━━━`,
     { parse_mode: 'HTML' }
   );
+});
+
+uploaderBot.action(/^uploadmode:(.+)$/, async (ctx) => {
+  const newMode = ctx.match[1];
+  if (!['auto', ...VALID_CATEGORIES].includes(newMode)) return ctx.answerCbQuery('Invalid mode');
+  db.setSetting('upload_mode', newMode);
+  await ctx.answerCbQuery(`Mode: ${newMode === 'auto' ? 'Auto-Detect' : formatCategory(newMode)}`);
+  try {
+    await ctx.editMessageText(
+      `🎛️ <b>UPLOAD CATEGORY MODE</b>\n\nCurrent Mode: <b>${newMode === 'auto' ? '🤖 Auto-Detect' : formatCategoryBadge(newMode)}</b>`,
+      { parse_mode: 'HTML', ...buildUploadModeKeyboard(newMode) }
+    );
+  } catch (_) {}
+});
+
+uploaderBot.action(/^setcat:(\d+):(.+)$/, async (ctx) => {
+  const materialId = Number(ctx.match[1]);
+  const newCategory = ctx.match[2];
+  const updated = db.updateMaterialCategory(materialId, newCategory);
+  if (!updated) {
+    return ctx.answerCbQuery('⚠️ Material not found or invalid category.', { show_alert: true });
+  }
+  const stock = db.getMaterialStock();
+  await ctx.answerCbQuery(`✅ Moved to ${formatCategory(newCategory)}`);
+  try {
+    await ctx.editMessageText(
+      `✅ <b>Media Stored &amp; Categorized!</b>\n\n` +
+      `📂 <b>Category:</b> ${formatCategoryBadge(newCategory)}\n` +
+      `🆔 <b>Material ID:</b> <code>#${updated.id}</code> | <b>Storage Msg:</b> <code>#${updated.storage_message_id}</code>\n\n` +
+      `📊 <b>Stock in this Category:</b> <b>${stock[newCategory]}</b> files\n` +
+      `📁 <b>Total Materials in System:</b> <b>${stock.total}</b> files`,
+      { parse_mode: 'HTML', ...buildUploaderCategoryKeyboard(updated.id, newCategory) }
+    );
+  } catch (_) {}
 });
 
 // Serial Execution Queue for safe batch uploads
@@ -81,6 +166,9 @@ function enqueueUpload(task) {
 // Media Auto-Categorization Listener
 uploaderBot.on(['video', 'photo', 'document', 'animation', 'video_note'], async (ctx) => {
   enqueueUpload(async () => {
+    const modeSetting = db.getSetting('upload_mode', 'auto');
+    const forcedMode = VALID_CATEGORIES.includes(modeSetting) ? modeSetting : null;
+
     let category = '';
     let categoryName = '';
     let mediaType = 'unknown';
@@ -91,48 +179,48 @@ uploaderBot.on(['video', 'photo', 'document', 'animation', 'video_note'], async 
     if (msg.video) {
       mediaType = 'video';
       const duration = msg.video.duration || 0;
-      if (duration <= 60) {
-        category = 'short';
-        categoryName = '⚡ Short Classes [2 🎫]';
-        durationText = `${duration}s`;
-      } else {
-        category = 'long';
-        categoryName = '🎬 Long Lectures [3 🎫]';
-        durationText = `${Math.floor(duration / 60)}m ${duration % 60}s`;
-      }
+      durationText = duration >= 60 ? `${Math.floor(duration / 60)}m ${duration % 60}s` : `${duration}s`;
+      if (forcedMode) category = forcedMode;
+      else if (duration >= config.FULL_MOVIE_MIN_SECONDS) category = 'full_movie';
+      else if (duration > 60) category = 'long';
+      else category = 'short';
+      categoryName = formatCategoryBadge(category);
     } else if (msg.video_note) {
       mediaType = 'video_note';
       const duration = msg.video_note.duration || 0;
-      category = 'short';
-      categoryName = '⚡ Short Classes [2 🎫]';
+      category = forcedMode || 'short';
+      categoryName = formatCategoryBadge(category);
       durationText = `${duration}s (Video Note)`;
     } else if (msg.animation) {
       mediaType = 'animation';
       const duration = msg.animation.duration || 0;
-      category = 'short';
-      categoryName = '⚡ Short Classes [2 🎫]';
+      category = forcedMode || 'short';
+      categoryName = formatCategoryBadge(category);
       durationText = `${duration}s (GIF/Animation)`;
     } else if (msg.photo) {
       mediaType = 'photo';
-      category = 'images';
-      categoryName = '🖼️ Image Diagrams [1 🎫]';
+      category = forcedMode || 'images';
+      categoryName = formatCategoryBadge(category);
       durationText = 'High-Res Photo';
     } else if (msg.document) {
       mediaType = 'document';
       const mime = (msg.document.mime_type || '').toLowerCase();
-      if (mime.startsWith('image/')) {
+      const fileName = (msg.document.file_name || '').toLowerCase();
+      if (forcedMode) {
+        category = forcedMode;
+        durationText = `Document (${mime || 'file'})`;
+      } else if (mime.startsWith('image/')) {
         category = 'images';
-        categoryName = '🖼️ Image Diagrams [1 🎫]';
         durationText = `Image Doc (${mime})`;
       } else if (mime.startsWith('video/')) {
-        category = 'long';
-        categoryName = '🎬 Long Lectures [3 🎫]';
+        const isMovieHint = /movie|full|30m|1080p|720p/i.test(fileName + ' ' + (msg.caption || ''));
+        category = isMovieHint ? 'full_movie' : 'long';
         durationText = `Video Doc (${mime})`;
       } else {
         category = 'images';
-        categoryName = '🖼️ Image Diagrams [1 🎫]';
         durationText = `Document (${mime || 'file'})`;
       }
+      categoryName = formatCategoryBadge(category);
     }
 
     try {
@@ -142,7 +230,7 @@ uploaderBot.on(['video', 'photo', 'document', 'animation', 'video_note'], async 
         ctx.message.message_id
       );
 
-      db.addMaterial(
+      const materialId = db.addMaterial(
         category,
         config.STORAGE_CHANNEL_ID,
         copied.message_id,
@@ -154,15 +242,17 @@ uploaderBot.on(['video', 'photo', 'document', 'animation', 'video_note'], async 
       const stock = db.getMaterialStock();
 
       await ctx.reply(
-        `✅ <b>Media Auto-Categorized & Stored!</b>\n\n` +
+        `✅ <b>Media Auto-Categorized &amp; Stored!</b>\n\n` +
         `📂 <b>Category:</b> ${categoryName}\n` +
-        `🆔 <b>Storage Message ID:</b> <code>#${copied.message_id}</code>\n` +
-        `⏱️ <b>Media Info:</b> <code>${durationText}</code>\n\n` +
+        `🆔 <b>Material ID:</b> <code>#${materialId}</code> | <b>Storage Msg:</b> <code>#${copied.message_id}</code>\n` +
+        `⏱️ <b>Media Info:</b> <code>${escapeHtml(durationText)}</code>\n\n` +
         `📊 <b>Stock in this Category:</b> <b>${stock[category]}</b> files\n` +
-        `📁 <b>Total Materials in System:</b> <b>${stock.total}</b> files`,
+        `📁 <b>Total Materials in System:</b> <b>${stock.total}</b> files\n\n` +
+        `👇 <i>Tap below to change category if needed:</i>`,
         {
           parse_mode: 'HTML',
-          reply_to_message_id: ctx.message.message_id
+          reply_to_message_id: ctx.message.message_id,
+          ...buildUploaderCategoryKeyboard(materialId, category)
         }
       );
     } catch (err) {

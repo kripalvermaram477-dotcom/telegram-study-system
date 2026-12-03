@@ -118,7 +118,7 @@
       display: flex;
       gap: 8px;
     }
-    input[type="text"] {
+    input[type="text"], input[type="number"], select {
       flex: 1;
       background: #0d1322;
       border: 1px solid var(--card-border);
@@ -129,8 +129,57 @@
       outline: none;
       transition: border-color 0.2s;
     }
-    input[type="text"]:focus {
+    input[type="text"]:focus, input[type="number"]:focus, select:focus {
       border-color: var(--accent);
+    }
+
+    .stat-val.purple { color: #c084fc; }
+    .pill-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .pill-tab {
+      background: #0e1526;
+      color: var(--text-muted);
+      border: 1px solid var(--card-border);
+      padding: 6px 10px;
+      font-size: 0.75rem;
+      border-radius: 9999px;
+    }
+    .pill-tab.active {
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+    .material-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 300px;
+      overflow-y: auto;
+    }
+    .material-row {
+      background: #0e1526;
+      border: 1px solid var(--card-border);
+      border-radius: 10px;
+      padding: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .material-meta {
+      font-size: 0.8rem;
+      min-width: 180px;
+      flex: 1;
+    }
+    .material-meta small {
+      color: var(--text-muted);
+      display: block;
+      font-size: 0.72rem;
     }
 
     /* Buttons */
@@ -307,16 +356,20 @@
     <!-- Inventory Stock -->
     <div class="card">
       <div class="card-title">
-        <span>📦 Materials Stock Inventory</span>
+        <span>📦 Materials Stock Inventory (All 1 🎫)</span>
         <span style="font-size: 0.75rem; font-weight: normal; color: #a5b4fc;">Live from Storage Channel</span>
       </div>
       <div class="stats-grid">
         <div class="stat-item">
-          <span class="stat-label">🎬 Long Lectures [3 🎫]</span>
+          <span class="stat-label">🎥 Full Movie [1 🎫]</span>
+          <span class="stat-val purple" id="stockFullMovie">--</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">🎬 Long Lectures [1 🎫]</span>
           <span class="stat-val blue" id="stockLong">--</span>
         </div>
         <div class="stat-item">
-          <span class="stat-label">⚡ Short Classes [2 🎫]</span>
+          <span class="stat-label">⚡ Short Classes [1 🎫]</span>
           <span class="stat-val amber" id="stockShort">--</span>
         </div>
         <div class="stat-item">
@@ -326,6 +379,10 @@
         <div class="stat-item">
           <span class="stat-label">📁 Total Stock Items</span>
           <span class="stat-val" id="stockTotal">--</span>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">📣 Active Broadcast Users</span>
+          <span class="stat-val green" id="activeUsers">--</span>
         </div>
       </div>
     </div>
@@ -350,6 +407,76 @@
           <span class="stat-label">🤝 Successful Referrals</span>
           <span class="stat-val blue" id="totalReferrals">--</span>
         </div>
+      </div>
+    </div>
+
+    <!-- Settings & Hourly Broadcast Controls -->
+    <div class="card">
+      <div class="card-title">
+        <span>⚙️ Group Button, Upload Mode &amp; Hourly Broadcast</span>
+      </div>
+      <div class="input-group">
+        <label style="font-size: 0.75rem; color: var(--text-muted);">Zero-Token Direct Group URL (<code>TARGET_GROUP_URL</code>)</label>
+        <div class="input-row">
+          <input type="text" id="targetGroupUrl" value="https://t.me/gfopiu" placeholder="https://t.me/gfopiu" />
+          <button class="btn-primary" onclick="saveSettings()">Save URL</button>
+        </div>
+
+        <label style="font-size: 0.75rem; color: var(--text-muted); margin-top: 6px;">Uploader Bot Default Category Mode</label>
+        <div class="input-row">
+          <select id="uploadMode">
+            <option value="auto">🤖 Auto-Detect (30+ min → Full Movie, >60s → Long, ≤60s → Short, Photo → Images)</option>
+            <option value="full_movie">🎥 Full Movie [1 🎫]</option>
+            <option value="long">🎬 Long Lectures [1 🎫]</option>
+            <option value="short">⚡ Short Classes [1 🎫]</option>
+            <option value="images">🖼️ Image Diagrams [1 🎫]</option>
+          </select>
+          <button class="btn-primary" onclick="saveSettings()">Save Mode</button>
+        </div>
+
+        <div class="input-row" style="margin-top: 8px; align-items: center;">
+          <button class="btn-secondary" style="flex: 1;" id="broadcastBtn" onclick="triggerTestBroadcast()">
+            📣 Run Hourly Broadcast Now (/testbroadcast)
+          </button>
+        </div>
+        <p id="broadcastSummary" style="font-size: 0.75rem; color: var(--text-muted);">
+          Cron Schedule: <code>0 * * * *</code> (Every 1 hour). Last run: --
+        </p>
+      </div>
+    </div>
+
+    <!-- Content Categorizer & Inventory -->
+    <div class="card">
+      <div class="card-title">
+        <span>🎞️ Content Categorizer &amp; Inventory</span>
+        <span style="font-size: 0.75rem; color: var(--accent); cursor: pointer;" onclick="loadMaterials()">🔄 Reload</span>
+      </div>
+
+      <div class="input-group" style="margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--card-border);">
+        <label style="font-size: 0.75rem; color: var(--text-muted);">Register Storage Channel Message Directly</label>
+        <div class="input-row" style="flex-wrap: wrap;">
+          <input type="number" id="newStorageMsgId" placeholder="Storage Msg ID (e.g. 25)" style="min-width: 150px;" />
+          <select id="newMaterialCat" style="min-width: 160px;">
+            <option value="full_movie">🎥 Full Movie (30+ min)</option>
+            <option value="long">🎬 Long Lectures</option>
+            <option value="short">⚡ Short Classes</option>
+            <option value="images">🖼️ Image Diagrams</option>
+          </select>
+          <button class="btn-primary" onclick="addMaterialDirect()">➕ Add</button>
+        </div>
+        <input type="text" id="newMaterialCaption" placeholder="Optional title / caption" />
+      </div>
+
+      <div class="pill-tabs" id="catFilterTabs">
+        <button class="pill-tab active" onclick="setFilter('', this)">All</button>
+        <button class="pill-tab" onclick="setFilter('full_movie', this)">🎥 Full Movie</button>
+        <button class="pill-tab" onclick="setFilter('long', this)">🎬 Long Lectures</button>
+        <button class="pill-tab" onclick="setFilter('short', this)">⚡ Short Classes</button>
+        <button class="pill-tab" onclick="setFilter('images', this)">🖼️ Image Diagrams</button>
+      </div>
+
+      <div class="material-list" id="materialList">
+        <p style="font-size: 0.8rem; color: var(--text-muted);">Loading inventory...</p>
       </div>
     </div>
 
@@ -385,6 +512,7 @@
     const statusText = document.getElementById('statusText');
     const banner = document.getElementById('banner');
     const logOutput = document.getElementById('logOutput');
+    let activeCategoryFilter = '';
 
     function showBanner(msg, type = 'success') {
       banner.className = type;
@@ -410,6 +538,13 @@
       return url.replace(/\/+$/, '');
     }
 
+    function escapeText(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
     async function loadStats() {
       const url = getWorkerUrl();
       if (!url) {
@@ -429,17 +564,33 @@
         statusText.textContent = 'Online 24/7';
 
         const s = data.stats?.stock || {};
+        document.getElementById('stockFullMovie').textContent = s.full_movie ?? 0;
         document.getElementById('stockLong').textContent = s.long ?? 0;
         document.getElementById('stockShort').textContent = s.short ?? 0;
         document.getElementById('stockImages').textContent = s.images ?? 0;
         document.getElementById('stockTotal').textContent = s.total ?? 0;
 
         document.getElementById('totalUsers').textContent = data.stats?.totalUsers ?? 0;
+        document.getElementById('activeUsers').textContent = data.stats?.activeUsers ?? data.stats?.totalUsers ?? 0;
         document.getElementById('totalTickets').textContent = data.stats?.totalTicketsInCirculation ?? 0;
         document.getElementById('totalDeliveries').textContent = data.stats?.totalDeliveries ?? 0;
         document.getElementById('totalReferrals').textContent = data.stats?.totalReferrals ?? 0;
 
+        if (data.stats?.targetGroupUrl) {
+          document.getElementById('targetGroupUrl').value = data.stats.targetGroupUrl;
+        }
+        if (data.stats?.uploadMode) {
+          document.getElementById('uploadMode').value = data.stats.uploadMode;
+        }
+        const bc = data.stats?.broadcastState;
+        if (bc) {
+          const lastRun = bc.lastRunAt ? new Date(bc.lastRunAt).toLocaleString() : 'Not run yet';
+          document.getElementById('broadcastSummary').innerHTML =
+            `Cron: <code>0 * * * *</code> (Hourly) · Last run: <b>${escapeText(lastRun)}</b> · Sent: <b>${bc.lastSent ?? 0}</b> · Blocked: <b>${bc.lastBlocked ?? 0}</b>`;
+        }
+
         setLog(data);
+        loadMaterials();
       } catch (err) {
         badge.className = 'status-badge offline';
         statusText.textContent = 'Offline / Blocked';
@@ -447,6 +598,162 @@
           error: err.message,
           hint: 'Verify the Worker URL is correct and deployed on Cloudflare Workers.'
         });
+      }
+    }
+
+    function setFilter(category, el) {
+      activeCategoryFilter = category;
+      document.querySelectorAll('#catFilterTabs .pill-tab').forEach(b => b.classList.remove('active'));
+      if (el) el.classList.add('active');
+      loadMaterials();
+    }
+
+    async function loadMaterials() {
+      const url = getWorkerUrl();
+      const listEl = document.getElementById('materialList');
+      if (!url) return;
+
+      try {
+        const q = activeCategoryFilter ? `?category=${encodeURIComponent(activeCategoryFilter)}` : '';
+        const res = await fetch(`${url}/api/materials${q}`, { method: 'GET', mode: 'cors' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const items = data.materials || [];
+
+        if (items.length === 0) {
+          listEl.innerHTML = `<p style="font-size: 0.8rem; color: var(--text-muted);">No items in this category yet.</p>`;
+          return;
+        }
+
+        listEl.innerHTML = items.map(item => `
+          <div class="material-row">
+            <div class="material-meta">
+              <b>#${item.id}</b> · Storage Msg <code>#${item.storage_message_id}</code> (${escapeText(item.media_type)})
+              <small>${item.caption ? escapeText(item.caption.slice(0, 70)) : 'No caption'}</small>
+            </div>
+            <div style="display: flex; gap: 6px; align-items: center;">
+              <select id="matCat_${item.id}" style="min-width: 145px; padding: 6px 8px; font-size: 0.78rem;">
+                <option value="full_movie" ${item.category === 'full_movie' ? 'selected' : ''}>🎥 Full Movie</option>
+                <option value="long" ${item.category === 'long' ? 'selected' : ''}>🎬 Long Lectures</option>
+                <option value="short" ${item.category === 'short' ? 'selected' : ''}>⚡ Short Classes</option>
+                <option value="images" ${item.category === 'images' ? 'selected' : ''}>🖼️ Image Diagrams</option>
+              </select>
+              <button class="btn-primary" style="padding: 6px 10px; font-size: 0.78rem;" onclick="updateMaterialCategory(${item.id})">Save</button>
+            </div>
+          </div>
+        `).join('');
+      } catch (err) {
+        listEl.innerHTML = `<p style="font-size: 0.8rem; color: var(--danger);">Could not load inventory: ${escapeText(err.message)}</p>`;
+      }
+    }
+
+    async function updateMaterialCategory(id) {
+      const url = getWorkerUrl();
+      const sel = document.getElementById(`matCat_${id}`);
+      if (!url || !sel) return;
+      try {
+        const res = await fetch(`${url}/api/materials/category`, {
+          method: 'POST',
+          mode: 'cors',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, category: sel.value })
+        });
+        const data = await res.json();
+        setLog(data);
+        if (data.success) {
+          showBanner(`✅ Material #${id} moved to <b>${escapeText(sel.value)}</b>.`);
+          loadStats();
+        } else {
+          showBanner(`❌ ${escapeText(data.error || 'Failed to update')}`, 'error');
+        }
+      } catch (err) {
+        showBanner(`❌ ${escapeText(err.message)}`, 'error');
+      }
+    }
+
+    async function addMaterialDirect() {
+      const url = getWorkerUrl();
+      const msgId = Number(document.getElementById('newStorageMsgId').value);
+      const category = document.getElementById('newMaterialCat').value;
+      const caption = document.getElementById('newMaterialCaption').value.trim();
+      if (!url || !msgId) {
+        showBanner('⚠️ Enter a valid Storage Channel Message ID.', 'error');
+        return;
+      }
+      try {
+        const res = await fetch(`${url}/api/materials/add`, {
+          method: 'POST',
+          mode: 'cors',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            storage_message_id: msgId,
+            category,
+            media_type: category === 'images' ? 'photo' : 'video',
+            caption
+          })
+        });
+        const data = await res.json();
+        setLog(data);
+        if (data.success) {
+          document.getElementById('newStorageMsgId').value = '';
+          document.getElementById('newMaterialCaption').value = '';
+          showBanner(`✅ Added Storage Msg #${msgId} to <b>${escapeText(category)}</b>.`);
+          loadStats();
+        } else {
+          showBanner(`❌ ${escapeText(data.error || 'Failed to add material')}`, 'error');
+        }
+      } catch (err) {
+        showBanner(`❌ ${escapeText(err.message)}`, 'error');
+      }
+    }
+
+    async function saveSettings() {
+      const url = getWorkerUrl();
+      if (!url) return;
+      const target_group_url = document.getElementById('targetGroupUrl').value.trim();
+      const upload_mode = document.getElementById('uploadMode').value;
+      try {
+        const res = await fetch(`${url}/api/settings`, {
+          method: 'POST',
+          mode: 'cors',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target_group_url, upload_mode })
+        });
+        const data = await res.json();
+        setLog(data);
+        if (data.success) {
+          showBanner('✅ Settings saved to Cloudflare KV.');
+          loadStats();
+        } else {
+          showBanner(`❌ ${escapeText(data.error || 'Error saving settings')}`, 'error');
+        }
+      } catch (err) {
+        showBanner(`❌ ${escapeText(err.message)}`, 'error');
+      }
+    }
+
+    async function triggerTestBroadcast() {
+      const url = getWorkerUrl();
+      if (!url) return;
+      const btn = document.getElementById('broadcastBtn');
+      btn.disabled = true;
+      btn.textContent = '⏳ Sending Hourly Reminder Broadcast...';
+      try {
+        const res = await fetch(`${url}/api/broadcast`, { method: 'POST', mode: 'cors' });
+        const data = await res.json();
+        setLog(data);
+        if (data.success) {
+          const r = data.result;
+          showBanner(`📣 Broadcast sent to <b>${r.sent}</b> active users (Blocked: ${r.blocked}).`);
+          loadStats();
+        } else {
+          showBanner(`❌ ${escapeText(data.error || 'Broadcast error')}`, 'error');
+        }
+      } catch (err) {
+        showBanner(`❌ ${escapeText(err.message)}`, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '📣 Run Hourly Broadcast Now (/testbroadcast)';
       }
     }
 
@@ -463,7 +770,7 @@
     async function registerWebhooks() {
       const url = getWorkerUrl();
       if (!url) {
-        alert('Please enter and save your Cloudflare Worker URL first.');
+        showBanner('Please enter and save your Cloudflare Worker URL first.', 'error');
         return;
       }
 
@@ -496,7 +803,6 @@
     async function deleteWebhooks() {
       const url = getWorkerUrl();
       if (!url) return;
-      if (!confirm('Reset webhooks on Telegram? Use this only if you want to switch back to local terminal polling.')) return;
 
       try {
         const res = await fetch(`${url}/api/delete-webhooks`, { method: 'POST', mode: 'cors' });
